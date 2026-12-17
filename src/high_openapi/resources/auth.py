@@ -5,9 +5,8 @@
 
 The redirect consent flow (``/auth/generate-consent``, ``/auth/login``,
 ``/auth/consume-consent``) is deliberately not wrapped: it is built around a
-browser page only a human can complete. Token introspection
-(``/auth/validate-token``) is not wrapped either — a caller learns a token is
-invalid from the next call's 401. See the README.
+browser page only a human can complete. A caller learns a token is invalid
+from the next call's 401. See the README.
 """
 
 from __future__ import annotations
@@ -28,7 +27,8 @@ class AuthResource:
         self._config = config
 
     def generate_access_token(self, client_id: str, t_otp: str, *, cancel_event=None) -> AccessToken:
-        """Exchanges the API key plus a TOTP for a 24-hour access token."""
+        """Exchanges the API key plus a TOTP for a 24-hour access token.
+        ``dataPlan`` reports the Data API subscription at the time of issue."""
         data = http_sync.send_request(
             self._client, self._config, method="GET", path="/auth/generate-access-token", auth="apiKey",
             query={"clientId": client_id, "tOtp": t_otp}, cancel_event=cancel_event,

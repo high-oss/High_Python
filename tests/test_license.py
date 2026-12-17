@@ -13,6 +13,9 @@ def _source_files(directory: Path):
     for path in directory.rglob("*.py"):
         if "generated" in path.relative_to(ROOT).parts:
             continue
+        # Third-party code, not ours to stamp — see THIRD-PARTY-NOTICES.md.
+        if "hypersync" in path.relative_to(ROOT).parts:
+            continue
         if "__pycache__" in path.parts:
             continue
         files.append(path)

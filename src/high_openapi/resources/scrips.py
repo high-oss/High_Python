@@ -31,14 +31,25 @@ from ..generated.models import (
     OptionChainRequest,
     QuotesRequest,
     ScripInfo,
+    Technicals,
+    TechnicalsRequest,
     Touchline,
 )
 from ..paths import path_of
-from ._shared import Body, dump_body, dump_instrument_body, parse, parse_list, parse_map
+from ._shared import (
+    Body,
+    dump_body,
+    dump_instrument_body,
+    dump_scrip_list_body,
+    parse,
+    parse_list,
+    parse_map,
+)
 
 __all__ = [
     "ScripsResource", "AsyncScripsResource", "ExpiryType",
     "QuotesRequest", "OhlcRequest", "HistoricalRequest", "IntradayRequest", "OptionChainRequest",
+    "TechnicalsRequest",
 ]
 
 ExpiryType = Literal["futures", "options"]
@@ -116,13 +127,29 @@ class ScripsResource:
         return parse(HistoricalCandles, data)
 
     def option_chain(self, body: Body, *, cancel_event=None) -> OptionChain:
-        """The option chain for one underlying and expiry."""
+        """The option chain for one underlying and expiry. ``includeGreeks``
+        adds ``analytics`` to each leg, plus ``summary`` and ``pricing``;
+        ``rate`` is the risk-free rate as a fraction (default 0.065)."""
         payload = dump_body(OptionChainRequest, body)
         data = http_sync.send_request(
             self._client, self._config, method="POST", path="/scrips/option-chain", auth="bearer",
             body=payload, cancel_event=cancel_event,
         )
         return parse(OptionChain, data)
+
+    def technicals(self, body: Body, *, cancel_event=None) -> Technicals:
+        """Indicator values for up to 5 NSE/BSE equity or index instruments at
+        one timeframe, from closed candles only. Each instrument is named by
+        tradingSymbol, or by exchangeSegment + scripCode. A scrip that fails
+        comes back with ``error`` set instead of failing the call, and an
+        indicator without enough history is missing from ``data``. Needs the
+        data plan."""
+        payload = dump_scrip_list_body(TechnicalsRequest, body)
+        data = http_sync.send_request(
+            self._client, self._config, method="POST", path="/scrips/technicals", auth="bearer",
+            body=payload, cancel_event=cancel_event,
+        )
+        return parse(Technicals, data)
 
 
 class AsyncScripsResource:
@@ -185,3 +212,10 @@ class AsyncScripsResource:
             self._client, self._config, method="POST", path="/scrips/option-chain", auth="bearer", body=payload,
         )
         return parse(OptionChain, data)
+
+    async def technicals(self, body: Body) -> Technicals:
+        payload = dump_scrip_list_body(TechnicalsRequest, body)
+        data = await http_async.send_request(
+            self._client, self._config, method="POST", path="/scrips/technicals", auth="bearer", body=payload,
+        )
+        return parse(Technicals, data)

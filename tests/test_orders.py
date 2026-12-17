@@ -179,3 +179,37 @@ class TestOrdersResourceAsync:
             assert isinstance(json.loads(s.requests[0].body), list)
         finally:
             s.close()
+
+
+def test_place_treats_201_as_success():
+    s = start_server(lambda h, i: send_json(h, 201, ok({"orderId": "1", "error": ""})))
+    try:
+        with sync_client(s) as high:
+            assert high.orders.place(PLACE_BODY).orderId == "1"
+    finally:
+        s.close()
+
+
+def test_charges_keeps_the_mtf_funding_estimate():
+    funding = {
+        "quantity": 10, "clientFundedAmount": 3525, "brokerFundedAmount": 10575,
+        "clientFundedPercentage": 25, "brokerFundedPercentage": 75, "interestRate": 0.0049,
+        "pledgeCharges": 10, "unpledgeCharges": 10, "holdingDuration": 90,
+    }
+    charges = {name: 0 for name in [
+        "brokerage", "stt", "clearingCharges", "dpCharges", "stampDuty", "transactionCharges",
+        "turnoverCharges", "gst", "totalBuyCharges", "totalSellCharges", "breakevenPrice",
+    ]}
+    s = start_server(lambda h, i: send_json(h, 200, ok({
+        "quantity": 10, "price": 1410, "productType": "MTF", "tradeSide": "B", "tradedValue": 14100,
+        "charges": charges, "funding": funding,
+    })))
+    try:
+        with sync_client(s) as high:
+            estimate = high.orders.charges({
+                "tradingSymbol": "RELIANCE-EQ", "quantity": 10, "price": 1410,
+                "tradeSide": "B", "productType": "MTF",
+            })
+        assert estimate.funding.brokerFundedAmount == 10575
+    finally:
+        s.close()

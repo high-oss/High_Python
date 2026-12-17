@@ -38,8 +38,22 @@ def dump_instrument_body(model_cls: Type[BaseModel], body: Body) -> Any:
     model cannot enforce it; this does, and raises ``ValidationError`` before
     anything is sent, like every other body error."""
     payload = dump_body(model_cls, body)
-    has_symbol = payload.get("tradingSymbol") is not None
-    has_pair = payload.get("exchangeSegment") is not None and payload.get("scripCode") is not None
+    _require_instrument(model_cls, payload, ())
+    return payload
+
+
+def dump_scrip_list_body(model_cls: Type[BaseModel], body: Body) -> Any:
+    """``dump_instrument_body`` for a request carrying a ``scrips`` list, where
+    every item has to name its own instrument."""
+    payload = dump_body(model_cls, body)
+    for index, item in enumerate(payload["scrips"]):
+        _require_instrument(model_cls, item, ("scrips", index))
+    return payload
+
+
+def _require_instrument(model_cls: Type[BaseModel], item: Any, loc: tuple) -> None:
+    has_symbol = item.get("tradingSymbol") is not None
+    has_pair = item.get("exchangeSegment") is not None and item.get("scripCode") is not None
     if not (has_symbol or has_pair):
         raise ValidationError.from_exception_data(
             model_cls.__name__,
@@ -48,11 +62,10 @@ def dump_instrument_body(model_cls: Type[BaseModel], body: Body) -> Any:
                     "missing_instrument",
                     "Send tradingSymbol, or exchangeSegment and scripCode together.",
                 ),
-                loc=(),
-                input=payload,
+                loc=loc,
+                input=item,
             )],
         )
-    return payload
 
 
 def dump_list_body(item_cls: Type[BaseModel], items) -> Any:

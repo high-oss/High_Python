@@ -2,13 +2,14 @@
 # SPDX-License-Identifier: MIT
 
 """The HIGH live datafeed client — a separate client beside ``HighClient``,
-built over a raw WebSocket. See :mod:`high_openapi.feed.client` for the
+built over the vendored HyperSync datafeed library. See :mod:`high_openapi.feed.client` for the
 public ``AsyncHighFeed`` / ``HighFeed`` classes, and the package README's
 "Live datafeed" section for usage.
 """
 
 from __future__ import annotations
 
+from .args import FeedChannel, FeedExchange, FeedMode, FeedRequest, ScripKey
 from .client import AsyncHighFeed, HighFeed
 from .errors import (
     HighFeedAmbiguousIndexError,
@@ -19,7 +20,7 @@ from .errors import (
     HighFeedLimitError,
     HighFeedNoDataPlanError,
 )
-from .models import Depth, DepthLevel, IndexTick, Quote
+from .models import ClientMessage, Depth, DepthLevel, FeedEvent, FeedTick, IndexTick, Quote
 
 __all__ = [
     "AsyncHighFeed",
@@ -35,4 +36,12 @@ __all__ = [
     "Depth",
     "DepthLevel",
     "IndexTick",
+    "FeedEvent",
+    "FeedTick",
+    "ClientMessage",
+    "FeedChannel",
+    "FeedExchange",
+    "FeedMode",
+    "FeedRequest",
+    "ScripKey",
 ]

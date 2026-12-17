@@ -17,8 +17,8 @@ def test_covers_every_operation_in_the_pinned_spec():
         for method in item
         if method in ("get", "post", "put", "delete", "patch")
     ]
-    # 32 contract operations: 28 wrapped by the SDK, 3 excluded auth operations
-    # (consent flow, token introspection), and the instrument list GET /instruments.
+    # 32 contract operations: 29 wrapped by the SDK, 2 excluded auth operations
+    # (the consent flow), and the instrument list GET /instruments.
     assert len(operations) == 32
 
 

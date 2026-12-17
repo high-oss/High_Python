@@ -24,7 +24,8 @@ def test_exports_the_datafeed_clients_and_their_typed_models():
     assert issubclass(sdk.HighFeedKeyError, sdk.HighFeedError)
     assert issubclass(sdk.HighFeedAmbiguousIndexError, sdk.HighFeedKeyError)
     assert issubclass(sdk.HighFeedLimitError, sdk.HighFeedError)
-    for name in ["Quote", "Depth", "DepthLevel", "IndexTick"]:
+    for name in ["Quote", "Depth", "DepthLevel", "IndexTick", "FeedEvent", "FeedTick", "ClientMessage",
+                 "FeedChannel", "FeedExchange", "FeedMode", "FeedRequest", "ScripKey"]:
         assert hasattr(sdk, name), f"sdk.{name} is missing"
 
 
@@ -77,7 +78,7 @@ EXPECTED_METHODS = {
         "exit_all_positions", "exit_position",
     ],
     "profile": ["get"],
-    "scrips": ["quotes", "ohlc", "depth", "expiries", "future_data", "historical", "intraday", "option_chain"],
+    "scrips": ["quotes", "ohlc", "depth", "expiries", "future_data", "historical", "intraday", "option_chain", "technicals"],
     "market": ["status"],
 }
 
@@ -90,10 +91,10 @@ def test_exposes_every_operation_the_sdk_covers_as_a_method():
         for method in methods:
             assert callable(getattr(target, method, None)), f"{resource}.{method}"
             count += 1
-    # The contract has 32 operations: 28 are wrapped here; the consent flow and
-    # token introspection are deliberately excluded, and the instrument list is
-    # a resource of its own (see above).
-    assert count == 28
+    # The contract has 32 operations: 29 are wrapped here; the consent flow is
+    # deliberately excluded, and the instrument list is a resource of its own
+    # (see above).
+    assert count == 29
 
 
 def test_exposes_every_operation_on_the_async_client_too():
@@ -104,7 +105,7 @@ def test_exposes_every_operation_on_the_async_client_too():
         for method in methods:
             assert callable(getattr(target, method, None)), f"{resource}.{method}"
             count += 1
-    assert count == 28
+    assert count == 29
 
 
 def test_ships_minimal_runtime_dependencies():
@@ -117,7 +118,6 @@ def test_ships_minimal_runtime_dependencies():
     pyproject = tomllib.loads((Path(__file__).resolve().parent.parent / "pyproject.toml").read_text())
     deps = pyproject["project"]["dependencies"]
     names = {d.split(">=")[0].split("<")[0].strip() for d in deps}
-    # websockets is the one dependency the datafeed client adds — see the
-    # datafeed plan's "one WebSocket library per SDK" constraint.
-    assert names == {"httpx", "pydantic", "websockets"}
+    # websocket-client is what the vendored datafeed library runs on.
+    assert names == {"httpx", "pydantic", "websocket-client"}
     assert pyproject["project"]["name"] == "high-openapi"

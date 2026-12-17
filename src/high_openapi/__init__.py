@@ -20,6 +20,14 @@ from .feed import (
     HighFeedNoDataPlanError,
     IndexTick,
     Quote,
+    ClientMessage,
+    FeedChannel,
+    FeedEvent,
+    FeedExchange,
+    FeedMode,
+    FeedRequest,
+    FeedTick,
+    ScripKey,
 )
 from .logger import LOG_LEVELS, Logger, LogSink, create_logger, redact_body, redact_url
 from .resources.auth import AsyncAuthResource, AuthResource
@@ -80,4 +88,12 @@ __all__ = [
     "Depth",
     "DepthLevel",
     "IndexTick",
+    "ClientMessage",
+    "FeedChannel",
+    "FeedEvent",
+    "FeedExchange",
+    "FeedMode",
+    "FeedRequest",
+    "FeedTick",
+    "ScripKey",
 ]

@@ -253,3 +253,157 @@ class TestAsyncScrips:
             assert s.requests == []
         finally:
             s.close()
+
+
+TECHNICALS = {
+    "timeframe": "D",
+    "results": [
+        {
+            "tradingSymbol": "RELIANCE-EQ", "exchange": "NSE", "segment": "ES", "asOf": 1790274600,
+            "candles": 150, "close": 1412.3,
+            "data": {
+                "SMA_20": 1398.45,
+                "MACD": {"macd": 6.4125, "signal": 4.9875, "hist": 1.425},
+                "PIVOT_CAMARILLA": {"pivot": 1409.4, "r4": 1431.2, "s4": 1388.1},
+            },
+        },
+        {"tradingSymbol": "NSE@1", "error": {"code": "SCRIP_NOT_FOUND", "message": "No stock found for NSE@1."}},
+    ],
+}
+
+TECHNICALS_BODY = {
+    "scrips": [{"tradingSymbol": "RELIANCE-EQ"}, {"exchangeSegment": "NSE", "scripCode": "1"}],
+    "timeframe": "D",
+    "indicators": ["SMA_20", "MACD", "PIVOT_CAMARILLA", "RSI_14"],
+}
+
+
+class TestTechnicals:
+    def test_technicals_posts_the_body_and_returns_plain_numbers_and_dicts(self):
+        s = start_server(lambda h, i: send_json(h, 200, ok(TECHNICALS)))
+        try:
+            with sync_client(s) as high:
+                technicals = high.scrips.technicals(TECHNICALS_BODY)
+            assert s.requests[0].method == "POST"
+            assert s.requests[0].url == "/v1/scrips/technicals"
+            assert json.loads(s.requests[0].body) == TECHNICALS_BODY
+            good, bad = technicals.results
+            assert good.data["SMA_20"] == 1398.45
+            assert good.data["MACD"]["signal"] == 4.9875
+            assert good.data["PIVOT_CAMARILLA"]["r4"] == 1431.2
+            assert "RSI_14" not in good.data  # not enough history: omitted
+            assert good.error is None
+            assert bad.error.code == "SCRIP_NOT_FOUND"
+            assert bad.data is None and bad.asOf is None and bad.close is None
+        finally:
+            s.close()
+
+    async def test_async_technicals(self):
+        s = start_server(lambda h, i: send_json(h, 200, ok(TECHNICALS)))
+        try:
+            async with AsyncHighClient(base_url=s.base_url, access_token="tok") as high:
+                technicals = await high.scrips.technicals(TECHNICALS_BODY)
+            assert s.requests[0].url == "/v1/scrips/technicals"
+            assert json.loads(s.requests[0].body) == TECHNICALS_BODY
+            assert technicals.results[0].data["SMA_20"] == 1398.45
+        finally:
+            s.close()
+
+    @pytest.mark.parametrize("change", [
+        {"scrips": []},
+        {"scrips": [{"tradingSymbol": "A"}] * 6},
+        {"scrips": [{"tradingSymbol": "A"}, {"scripCode": "1"}]},
+        {"scrips": [{"exchangeSegment": "NSEFO", "scripCode": "1"}]},
+        {"timeframe": "1h"},
+        {"indicators": []},
+        {"indicators": ["SMA_7"]},
+    ])
+    def test_technicals_rejects_an_invalid_body_before_sending(self, change):
+        s = start_server(lambda h, i: send_json(h, 200, ok(TECHNICALS)))
+        try:
+            with sync_client(s) as high:
+                with pytest.raises(ValidationError):
+                    high.scrips.technicals({**TECHNICALS_BODY, **change})
+            assert s.requests == []
+        finally:
+            s.close()
+
+
+def touch(**extra):
+    return {"scrip": "NSEFO@88412", "LTP": 18.5, "prevClose": 17.0, "change": 1.5, "changePer": 8.82, **extra}
+
+
+CHAIN_WITH_GREEKS = {
+    "baseStockInfo": {
+        "tradingSymbol": "RELIANCE-EQ", "scripCode": 2885, "exchange": "NSE", "segment": "ES",
+        "scripKey": "NSE@2885", "symbol": "RELIANCE", "scripName": "Reliance", "marketLot": 1, "priceTick": 10,
+    },
+    "optionChain": [{
+        "strikePrice": 1400,
+        "call": {"touchline": touch(volume=875350), "analytics": {"iv": 13.82, "delta": 0.5122, "intrinsic": 12.3}},
+        "put": {},
+    }],
+    "marketLot": 500,
+    "maxOrderLots": 36,
+    "summary": {"atmStrike": 1410, "totalCallOi": 100, "totalPutOi": 54, "pcrOi": 0.54},
+    "pricing": {
+        "model": "black-scholes", "priceBasis": "ltp", "spot": 1412.3, "expiry": "2026-09-29",
+        "timeToExpiryYears": 0.012, "rate": 0.07, "dividendYield": 0,
+    },
+}
+
+
+class TestOptionChainGreeks:
+    BODY = {"tradingSymbol": "RELIANCE-EQ", "includeGreeks": True, "rate": 0.07}
+
+    def check(self, server, chain):
+        sent = json.loads(server.requests[0].body)
+        assert sent["includeGreeks"] is True and sent["rate"] == 0.07
+        call = chain.optionChain[0].call
+        assert call.analytics.iv == 13.82 and call.analytics.delta == 0.5122
+        assert call.analytics.gamma is None  # could not be computed: omitted
+        assert call.touchline.volume == 875350
+        assert chain.summary.pcrOi == 0.54 and chain.summary.maxPain is None
+        assert chain.pricing.rate == 0.07
+
+    def test_include_greeks_and_rate_are_sent_and_analytics_are_kept(self):
+        s = start_server(lambda h, i: send_json(h, 200, ok(CHAIN_WITH_GREEKS)))
+        try:
+            with sync_client(s) as high:
+                chain = high.scrips.option_chain(self.BODY)
+            self.check(s, chain)
+        finally:
+            s.close()
+
+    async def test_async_option_chain_with_greeks(self):
+        s = start_server(lambda h, i: send_json(h, 200, ok(CHAIN_WITH_GREEKS)))
+        try:
+            async with AsyncHighClient(base_url=s.base_url, access_token="tok") as high:
+                chain = await high.scrips.option_chain(self.BODY)
+            self.check(s, chain)
+        finally:
+            s.close()
+
+    def test_a_rate_outside_the_spec_range_is_rejected_before_sending(self):
+        s = start_server(lambda h, i: send_json(h, 200, ok(CHAIN_WITH_GREEKS)))
+        try:
+            with sync_client(s) as high:
+                with pytest.raises(ValidationError):
+                    high.scrips.option_chain({**self.BODY, "rate": 6.5})
+            assert s.requests == []
+        finally:
+            s.close()
+
+
+class TestCommodityAndCurrencySegments:
+    @pytest.mark.parametrize("segment", ["MCX", "NSECDS"])
+    def test_historical_and_intraday_accept_the_segment(self, segment):
+        s = start_server(lambda h, i: send_json(h, 200, ok(CANDLES)))
+        try:
+            with sync_client(s) as high:
+                instrument = {"exchangeSegment": segment, "scripCode": "1", "interval": "5m"}
+                high.scrips.intraday(instrument)
+                high.scrips.historical({**instrument, "fromTime": 1, "toTime": 2})
+            assert [json.loads(r.body)["exchangeSegment"] for r in s.requests] == [segment, segment]
+        finally:
+            s.close()

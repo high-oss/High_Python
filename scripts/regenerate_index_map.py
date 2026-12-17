@@ -46,11 +46,36 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 OUTPUT_PATH = REPO_ROOT / "src" / "high_openapi" / "feed" / "_index_map.py"
 FIXTURE_PATH = REPO_ROOT / "tests" / "fixtures" / "index-feed-map.json"
 
+# Where the HIGH app's own table (assets/data/index_feed_mapping.json), which
+# is verified against the live feed, differs from the canonical source: the
+# app wins. These settle the six scripKeys the source lists as ambiguous and
+# add the one it lacks.
+APP_INDEX_OVERRIDES = {
+    "NSE@26002": ("nse_cm", "Nifty FMCG"),
+    "NSE@26020": ("nse_cm", "Nifty PSU Bank"),
+    "NSE@26034": ("nse_cm", "Nifty Metal"),
+    "NSE@26040": ("nse_cm", "Nifty Commodities"),
+    "NSE@26044": ("nse_cm", "NIFTY MIDCAP 100"),
+    "NSE@26046": ("nse_cm", "NIFTY SMLCAP 100"),
+    "NSE@26144": ("nse_cm", "Nifty Housing"),
+}
+
 # High/sdk/index-feed-map.json, one directory above every SDK repo.
 DEFAULT_SOURCE = REPO_ROOT.parent / "index-feed-map.json"
 
 
+def apply_overrides(source: dict) -> dict:
+    indices = [entry for entry in source["indices"] if entry["scripKey"] not in APP_INDEX_OVERRIDES]
+    indices += [
+        {"scripKey": key, "feedSegment": segment, "feedSymbol": symbol}
+        for key, (segment, symbol) in APP_INDEX_OVERRIDES.items()
+    ]
+    ambiguous = [entry for entry in source["ambiguous"] if entry["scripKey"] not in APP_INDEX_OVERRIDES]
+    return {"indices": indices, "ambiguous": ambiguous}
+
+
 def render(source: dict) -> str:
+    source = apply_overrides(source)
     indices = source["indices"]
     ambiguous = source["ambiguous"]
 
@@ -77,7 +102,7 @@ def render(source: dict) -> str:
         "",
         "# GENERATED FILE — do not edit by hand.",
         "#",
-        "# Rendered from High/sdk/index-feed-map.json by",
+        "# Rendered from High/sdk/index-feed-map.json, with the HIGH app's overrides, by",
         "# scripts/regenerate_index_map.py. That file is the canonical, hand-joined",
         "# table of every HIGH index scrip key the feed carries — see the datafeed",
         "# plan, Phase 1. Regenerate and commit both together (and the refreshed",
@@ -86,11 +111,8 @@ def render(source: dict) -> str:
         "# asserts this module still matches it.",
         "#",
         f"# {len(indices)} unambiguous entries (INDEX_FEED_MAP).",
-        f"# {len(ambiguous)} scripKeys the scrip master shares between two different",
-        "# indices — a confirmed data defect, not a rendering artefact. Deliberately",
-        "# excluded from INDEX_FEED_MAP and listed in AMBIGUOUS_INDEX_KEYS instead, so",
-        "# subscribing to one raises naming both candidates rather than silently",
-        "# resolving to whichever one happened to win a tie-break.",
+        f"# {len(ambiguous)} scripKeys left ambiguous (AMBIGUOUS_INDEX_KEYS): shared by two",
+        "# indices with nothing to choose between them, so subscribing to one raises.",
         "",
         "from __future__ import annotations",
         "",
@@ -125,7 +147,8 @@ def main() -> None:
     source = json.loads(raw_text)
 
     OUTPUT_PATH.write_text(render(source), encoding="utf-8", newline="\n")
-    print(f"Wrote {len(source['indices'])} indices + {len(source['ambiguous'])} ambiguous to {OUTPUT_PATH}")
+    table = apply_overrides(source)
+    print(f"Wrote {len(table['indices'])} indices + {len(table['ambiguous'])} ambiguous to {OUTPUT_PATH}")
 
     FIXTURE_PATH.parent.mkdir(parents=True, exist_ok=True)
     FIXTURE_PATH.write_text(raw_text, encoding="utf-8", newline="\n")

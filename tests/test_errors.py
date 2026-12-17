@@ -60,3 +60,11 @@ def test_error_codes_carries_the_documented_catalogue():
     assert "ORDER_REJECTED" in ERROR_CODES
     assert "VALIDATION_ERROR" in ERROR_CODES
     assert len(ERROR_CODES) > 20
+
+
+def test_error_from_response_surfaces_the_order_id_of_a_registered_rejection():
+    error = error_from_response(
+        400, {"code": "ORDER_REJECTED", "message": "RMS rejected", "data": {"orderId": "2609250000123456"}}
+    )
+    assert error.order_id == "2609250000123456"
+    assert error_from_response(400, {"code": "ORDER_REJECTED", "message": "no"}).order_id is None

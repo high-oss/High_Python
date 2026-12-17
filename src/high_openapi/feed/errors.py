@@ -13,8 +13,6 @@ versa.
 
 from __future__ import annotations
 
-from typing import Optional
-
 
 class HighFeedError(Exception):
     """Base of every error this client raises."""
@@ -66,19 +64,11 @@ class HighFeedLimitError(HighFeedError):
 
 
 class HighFeedAuthError(HighFeedError):
-    """The auth frame's acknowledgement carried ``"stat":"NotOk"``. Carries
-    the gateway's own ``stCode`` and ``msg`` intact — a failed auth is never
-    retried and never triggers a reconnect, because the server will keep
-    refusing (see :class:`~high_openapi.feed.client.AsyncHighFeed`).
-
-    The exact ``stCode`` the gateway uses for a missing data plan versus an
-    invalid token is not yet pinned (see the datafeed plan, Phase 0) — the
-    two named subclasses below are selected from the acknowledgement's ``msg``
-    text on a best-effort basis. Anything that does not match either pattern
-    raises this base class directly, with ``stCode``/``msg`` intact rather
-    than flattened into a generic message, exactly as an unrecognised code
-    should.
-    """
+    """The server rejected the connection's access token. Never retried and
+    never followed by a reconnect. The vendored library reports only that the
+    server refused (``st_code`` 11001), not why — a bad or expired token and a
+    missing data plan look the same — so the two subclasses below are not
+    currently raised."""
 
     def __init__(self, message: str, *, st_code: int, msg: str) -> None:
         super().__init__(message)
@@ -92,29 +82,3 @@ class HighFeedNoDataPlanError(HighFeedAuthError):
 
 class HighFeedInvalidTokenError(HighFeedAuthError):
     """The access token was rejected — missing, malformed, or expired."""
-
-
-def auth_error_from_ack(st_code: int, msg: Optional[str]) -> HighFeedAuthError:
-    """Classifies a ``"stat":"NotOk"`` auth acknowledgement. See
-    :class:`HighFeedAuthError` for why this is a best-effort text match
-    rather than a closed code table."""
-    text = (msg or "").strip()
-    lowered = text.lower()
-
-    if "plan" in lowered or "subscription" in lowered or "not subscribed" in lowered:
-        return HighFeedNoDataPlanError(
-            f"HIGH feed auth failed (no data plan): {text or 'no message'} (stCode {st_code})",
-            st_code=st_code, msg=text,
-        )
-    # "invalid field count" (documented stCode 11002) is a malformed request,
-    # not a bad token — excluded here so it falls through to the generic case.
-    if ("token" in lowered or "session" in lowered or "expired" in lowered) or (
-        "invalid" in lowered and "field" not in lowered
-    ):
-        return HighFeedInvalidTokenError(
-            f"HIGH feed auth failed (invalid or expired token): {text or 'no message'} (stCode {st_code})",
-            st_code=st_code, msg=text,
-        )
-    return HighFeedAuthError(
-        f"HIGH feed auth failed: {text or 'no message'} (stCode {st_code})", st_code=st_code, msg=text,
-    )

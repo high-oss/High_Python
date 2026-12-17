@@ -16,6 +16,10 @@ from typing import Any, List, Optional
 
 # The documented error catalogue, from the spec's Error.code['x-error-codes'].
 ERROR_CODES: tuple = (
+    "BRACKET_LEG_NOT_FOUND",
+    "DATA_PLAN_REQUIRED",
+    "FNO_LOCKED",
+    "INSTRUMENTS_UNAVAILABLE",
     "INVALID_API_KEY",
     "INVALID_CONSENT",
     "INVALID_DATE",
@@ -31,6 +35,10 @@ ERROR_CODES: tuple = (
     "OWNER_MISMATCH",
     "POSITION_CONVERT_FAILED",
     "POSITION_NOT_EXITABLE",
+    "POSITION_NOT_FOUND",
+    "POSITION_RISK_ORDER_AMBIGUOUS",
+    "POSITION_RISK_ORDER_FAILED",
+    "POSITION_RISK_ORDER_UNSUPPORTED",
     "POSITION_SQUARE_OFF_FAILED",
     "QUANTITY_NOT_IN_LOTS",
     "REDIRECT_URL_NOT_CONFIGURED",
@@ -43,6 +51,7 @@ ERROR_CODES: tuple = (
     "STATIC_IP_MISSING",
     "TOTP_NOT_ENABLED",
     "UNHANDLED_ERROR",
+    "USER_NOT_FOUND",
     "VALIDATION_ERROR",
     "WRONG_TOKEN_AUDIENCE",
 )
@@ -61,6 +70,7 @@ class HighApiError(Exception):
         request_id: Optional[str] = None,
         messages: Optional[List[str]] = None,
         body: Any = None,
+        order_id: Optional[str] = None,
     ) -> None:
         super().__init__(message)
         self.status = status
@@ -71,6 +81,9 @@ class HighApiError(Exception):
         self.messages = messages
         # The parsed body, when there was one.
         self.body = body
+        # Set on ORDER_REJECTED when the broker registered the order before
+        # rejecting it, so it can be looked up in the order book.
+        self.order_id = order_id
 
 
 class OperationCancelled(Exception):
@@ -105,6 +118,7 @@ def error_from_response(status: int, body: Any, fallback_text: Optional[str] = N
     not — a proxy or load balancer failure returns HTML, and losing that to a
     JSON parse error would hide the status the caller needs."""
     record = _as_dict(body)
+    data = _as_dict(record.get("data")) if record else None
     messages = _messages_of(record.get("message") if record else None)
     snippet = fallback_text.strip()[:200] if fallback_text else None
 
@@ -122,4 +136,5 @@ def error_from_response(status: int, body: Any, fallback_text: Optional[str] = N
         request_id=_as_str(record.get("requestId")) if record else None,
         messages=messages,
         body=body if body is not None else fallback_text,
+        order_id=_as_str(data.get("orderId")) if data else None,
     )

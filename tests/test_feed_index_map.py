@@ -18,6 +18,7 @@ real against the canonical file — the two are meant to move together,
 exactly like the REST client's ``spec.lock.json`` and its generated types.
 """
 
+import importlib.util
 import json
 from pathlib import Path
 
@@ -28,8 +29,8 @@ FIXTURE_SOURCE = REPO_ROOT / "tests" / "fixtures" / "index-feed-map.json"
 
 
 class TestCommittedTableSanity:
-    def test_has_eighty_one_unambiguous_entries(self):
-        assert len(INDEX_FEED_MAP) == 81
+    def test_has_the_same_eighty_eight_entries_as_the_high_app(self):
+        assert len(INDEX_FEED_MAP) == 88
 
     def test_every_entry_is_a_segment_symbol_pair(self):
         for scrip_key, (segment, symbol) in INDEX_FEED_MAP.items():
@@ -51,44 +52,33 @@ class TestCommittedTableSanity:
         assert INDEX_FEED_MAP["BSE@19000"] == ("bse_cm", "SENSEX")
 
 
-class TestAmbiguousIndexKeys:
-    """Six scripKeys the live scrip master maps to two different indices —
-    a confirmed data defect (per the coordinator, checked against the live
-    scrip master), not a rendering artefact. Deliberately excluded from
-    INDEX_FEED_MAP: no resolution here would be safe, since any pick is
-    silent and looks entirely plausible downstream."""
+class TestAppOverrides:
+    """The HIGH app's table, verified against the live feed, settles the keys
+    the canonical source lists as ambiguous and adds the one it lacks."""
 
-    def test_has_six_ambiguous_keys(self):
-        assert len(AMBIGUOUS_INDEX_KEYS) == 6
+    def test_nothing_is_left_ambiguous(self):
+        assert AMBIGUOUS_INDEX_KEYS == {}
 
-    def test_none_of_them_are_also_in_the_unambiguous_table(self):
-        assert set(AMBIGUOUS_INDEX_KEYS).isdisjoint(INDEX_FEED_MAP.keys())
-
-    def test_each_carries_its_two_candidate_names(self):
-        assert AMBIGUOUS_INDEX_KEYS["NSE@26002"] == ("Nifty FMCG", "Nifty50 PR 2x Lev")
-        assert AMBIGUOUS_INDEX_KEYS["NSE@26020"] == ("Nifty Energy", "Nifty PSU Bank")
-        assert AMBIGUOUS_INDEX_KEYS["NSE@26034"] == ("Nifty Div Opps 50", "Nifty Metal")
-        assert AMBIGUOUS_INDEX_KEYS["NSE@26040"] == ("Nifty Commodities", "Nifty100 Liq 15")
-        assert AMBIGUOUS_INDEX_KEYS["NSE@26044"] == ("NIFTY MIDCAP 100", "Nifty50 TR 1x Inv")
-        assert AMBIGUOUS_INDEX_KEYS["NSE@26046"] == ("NIFTY SMLCAP 100", "Nifty Mid Liq 15")
+    def test_the_app_names_win(self):
+        assert INDEX_FEED_MAP["NSE@26002"] == ("nse_cm", "Nifty FMCG")
+        assert INDEX_FEED_MAP["NSE@26020"] == ("nse_cm", "Nifty PSU Bank")
+        assert INDEX_FEED_MAP["NSE@26034"] == ("nse_cm", "Nifty Metal")
+        assert INDEX_FEED_MAP["NSE@26040"] == ("nse_cm", "Nifty Commodities")
+        assert INDEX_FEED_MAP["NSE@26044"] == ("nse_cm", "NIFTY MIDCAP 100")
+        assert INDEX_FEED_MAP["NSE@26046"] == ("nse_cm", "NIFTY SMLCAP 100")
+        assert INDEX_FEED_MAP["NSE@26144"] == ("nse_cm", "Nifty Housing")
 
 
 class TestRebuildMatchesTheCommittedModule:
     def test_rebuilding_from_the_fixture_matches_the_committed_table(self):
-        source = json.loads(FIXTURE_SOURCE.read_text(encoding="utf-8"))
+        path = REPO_ROOT / "scripts" / "regenerate_index_map.py"
+        spec = importlib.util.spec_from_file_location("regenerate_index_map", path)
+        script = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(script)
 
-        rebuilt_indices = {
+        source = script.apply_overrides(json.loads(FIXTURE_SOURCE.read_text(encoding="utf-8")))
+
+        assert {
             entry["scripKey"]: (entry["feedSegment"], entry["feedSymbol"]) for entry in source["indices"]
-        }
-        assert rebuilt_indices == INDEX_FEED_MAP
-
-        rebuilt_ambiguous = {entry["scripKey"]: tuple(entry["candidates"]) for entry in source["ambiguous"]}
-        assert rebuilt_ambiguous == AMBIGUOUS_INDEX_KEYS
-
-    def test_the_fixture_and_the_committed_module_agree_on_totals(self):
-        # A cheap early signal if someone updates one without the other —
-        # the precise-match test above would also catch it, but this fails
-        # with a much shorter message.
-        source = json.loads(FIXTURE_SOURCE.read_text(encoding="utf-8"))
-        assert len(source["indices"]) == len(INDEX_FEED_MAP)
-        assert len(source["ambiguous"]) == len(AMBIGUOUS_INDEX_KEYS)
+        } == INDEX_FEED_MAP
+        assert {entry["scripKey"]: tuple(entry["candidates"]) for entry in source["ambiguous"]} == AMBIGUOUS_INDEX_KEYS

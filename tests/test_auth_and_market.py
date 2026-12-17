@@ -67,3 +67,31 @@ class TestClient:
             assert s.requests[0].url == "/v2/market/status"
         finally:
             s.close()
+
+
+def _ok_server(data, status=200):
+    return start_server(lambda h, i: send_json(h, status, {"requestId": "r", "data": data}))
+
+
+def test_access_token_keeps_the_data_plan():
+    s = _ok_server({
+        "accessToken": "a", "expiresAt": "2026-09-28T06:30:56.123Z",
+        "dataPlan": {"active": True, "planCode": "DATA_MONTHLY", "cancelAtPeriodEnd": False},
+    })
+    try:
+        with HighClient(base_url=s.base_url, api_key="k") as high:
+            token = high.auth.generate_access_token("C1", "123456")
+        assert token.dataPlan.active is True
+        assert token.dataPlan.planCode.value == "DATA_MONTHLY"
+        assert token.dataPlan.expiresAt is None
+    finally:
+        s.close()
+
+
+def test_market_status_keeps_the_ocassion():
+    s = _ok_server({"isHoliday": True, "date": "2026-09-26", "ocassion": "Weekend", "exchangeStatus": {}})
+    try:
+        with HighClient(base_url=s.base_url, access_token="tok") as high:
+            assert high.market.status().ocassion == "Weekend"
+    finally:
+        s.close()

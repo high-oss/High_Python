@@ -20,7 +20,7 @@ def test_maps_the_sandbox_environment_to_its_host():
 
 def test_resolves_a_websocket_host_alongside_the_api_host():
     assert resolve_config({}, env={}).ws_base_url == ENVIRONMENTS["production"]["ws"]
-    assert resolve_config({}, env={}).ws_base_url == "wss://openapi-feed.high.live"
+    assert resolve_config({}, env={}).ws_base_url == "wss://open-feed.high.live"
 
 
 def test_sandbox_has_no_websocket_host_there_is_no_sandbox_feed():

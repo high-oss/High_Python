@@ -29,7 +29,7 @@ async def main() -> None:
 
     await feed.subscribe_quotes(["NSE@2885"])       # Reliance Industries, by HIGH scrip key
     await feed.subscribe_depth(["NSE@2885"])         # five-level market depth for the same scrip
-    await feed.subscribe_indices(["NSE@26000"])      # Nifty 50 — from the committed index table
+    await feed.subscribe_indices(["NSE@26000"])      # Nifty 50, in lite mode unless mode="full"
 
     count = 0
     async for event in feed:

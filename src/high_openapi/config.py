@@ -29,7 +29,7 @@ ENVIRONMENTS = {
     # resolve_config() below leaves ws_base_url unset for it rather than
     # inventing a host nothing serves, and HighFeed/AsyncHighFeed refuse to
     # construct at all when the resolved environment is "sandbox".
-    "production": {"api": "https://openapi.high.live", "ws": "wss://openapi-feed.high.live"},
+    "production": {"api": "https://openapi.high.live", "ws": "wss://open-feed.high.live"},
     "sandbox": {"api": "https://sandbox.high.live"},
 }
 

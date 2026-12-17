@@ -1,83 +1,85 @@
 # Copyright (c) 2026 Truestock
 # SPDX-License-Identifier: MIT
 
-"""Pure, I/O-free wire-protocol logic: frame builders, message
-classification, and the delta-merge engine. Kept separate from client.py —
-which owns the socket, the reconnect loop and the two public client shapes —
-so this can be unit tested without a network at all, mirroring how
-``_engine.py`` holds the REST engine's pure retry/backoff decisions.
-
-Delivery routing is by the wire's ``t`` discriminator on each tick item —
-``"sf"`` scrip (quote), ``"dp"`` depth, ``"if"`` index — never by guessing
-from which keys happen to be present on the object (datafeed plan, "One
-frame, two events").
-"""
+"""Pure, I/O-free decoding: the field-index tables, the delta merge and the
+model builders. The vendor library delivers ``(field_indices, values)`` pairs
+of raw integers, and only for fields that changed; a price is
+``value / (10 ** precision * multiplier)``."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
+from datetime import datetime, timedelta, timezone
+from decimal import ROUND_HALF_UP, Decimal
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Set, Tuple
 
-from .errors import auth_error_from_ack
-from .models import (
-    INDEX_FIELDS,
-    QUOTE_FIELDS,
-    TOP_OF_BOOK_ASK_PRICE_KEY,
-    TOP_OF_BOOK_ASK_QTY_KEY,
-    TOP_OF_BOOK_BID_PRICE_KEY,
-    TOP_OF_BOOK_BID_QTY_KEY,
-    TOP_OF_BOOK_WIRE_KEYS,
-    DEPTH_ASK_ORDER_KEYS,
-    DEPTH_ASK_PRICE_KEYS,
-    DEPTH_ASK_QTY_KEYS,
-    DEPTH_BID_ORDER_KEYS,
-    DEPTH_BID_PRICE_KEYS,
-    DEPTH_BID_QTY_KEYS,
-    DEPTH_KEY_PARSERS,
-    Depth,
-    DepthLevel,
-    IndexTick,
-    Quote,
-    parse_decimal,
-    parse_int,
-)
+from .models import Depth, DepthLevel, IndexTick, Quote
 
-# Subscription kind -> request type prefix (datafeed plan, "Subscribe").
-TYPE_PREFIX = {"quote": "mw", "depth": "dp", "index": "if"}
+PRICE, INT, TIME = "price", "int", "time"
 
-# Subscription kind -> the `t` discriminator a delivered tick carries.
-ROUTE_TAG = {"quote": "sf", "depth": "dp", "index": "if"}
+# Field index -> (model field, kind).
+QUOTE_FIELDS: Dict[int, Tuple[str, str]] = {
+    2: ("feed_time", TIME),
+    3: ("last_traded_time", TIME),
+    4: ("volume", INT),
+    5: ("last_traded_price", PRICE),
+    6: ("last_traded_quantity", INT),
+    7: ("total_buy_quantity", INT),
+    8: ("total_sell_quantity", INT),
+    9: ("best_bid_price", PRICE),
+    10: ("best_ask_price", PRICE),
+    11: ("best_bid_quantity", INT),
+    12: ("best_ask_quantity", INT),
+    13: ("average_trade_price", PRICE),
+    14: ("low", PRICE),
+    15: ("high", PRICE),
+    16: ("lower_circuit_limit", PRICE),
+    17: ("upper_circuit_limit", PRICE),
+    18: ("year_high", PRICE),
+    19: ("year_low", PRICE),
+    20: ("open", PRICE),
+    21: ("previous_close", PRICE),
+    22: ("open_interest", INT),
+    23: ("multiplier", INT),
+    24: ("precision", INT),
+    25: ("change", PRICE),
+    26: ("change_percent", PRICE),
+    27: ("turnover", PRICE),
+    28: ("previous_open_interest", INT),
+    29: ("open_interest_change", INT),
+    30: ("open_interest_change_percent", PRICE),
+}
 
-_META_KEYS = frozenset({"t", "e", "tk"})
+INDEX_FIELDS: Dict[int, Tuple[str, str]] = {
+    2: ("index_value", PRICE),
+    3: ("previous_close", PRICE),
+    4: ("feed_time", TIME),
+    5: ("high", PRICE),
+    6: ("low", PRICE),
+    7: ("open", PRICE),
+    8: ("year_high", PRICE),
+    9: ("year_low", PRICE),
+    10: ("multiplier", INT),
+    11: ("precision", INT),
+    12: ("change", PRICE),
+    13: ("change_percent", PRICE),
+}
 
+# Depth: five consecutive indices from each base, best level first.
+DEPTH_LEVELS = 5
+DEPTH_BID_PRICE, DEPTH_ASK_PRICE = 2, 7
+DEPTH_BID_QTY, DEPTH_ASK_QTY = 12, 17
+DEPTH_BID_ORDERS, DEPTH_ASK_ORDERS = 22, 27
+DEPTH_MULTIPLIER, DEPTH_PRECISION = 32, 33
 
-# --------------------------------------------------------------------------
-# Frame builders — every one is a plain dict, JSON-encoded by the caller.
-# --------------------------------------------------------------------------
+_TOP_OF_BOOK = frozenset({9, 10, 11, 12})
 
+IST = timezone(timedelta(hours=5, minutes=30))
 
-def auth_frame(session_id: str) -> dict:
-    # No "mode": it is filled in server-side from the customer's data plan —
-    # see the datafeed plan, "`mode` follows the data plan".
-    return {"type": "cn", "sessionid": session_id}
-
-
-def subscribe_frame(kind: str, feed_keys: Sequence[str], channel_num: int) -> dict:
-    return {"type": f"{TYPE_PREFIX[kind]}s", "scrips": "&".join(feed_keys), "channelnum": channel_num}
-
-
-def unsubscribe_frame(kind: str, feed_keys: Sequence[str], channel_num: int) -> dict:
-    return {"type": f"{TYPE_PREFIX[kind]}u", "scrips": "&".join(feed_keys), "channelnum": channel_num}
-
-
-def snapshot_frame(kind: str, feed_keys: Sequence[str], channel_num: int) -> dict:
-    return {"type": f"{TYPE_PREFIX[kind]}sp", "scrips": "&".join(feed_keys), "channelnum": channel_num}
+# Merged per-instrument state: field index -> last raw value.
+State = Dict[int, int]
 
 
 def chunk(items: Sequence[Any], size: int) -> Iterator[Sequence[Any]]:
-    """Splits ``items`` into chunks of at most ``size`` — used to honour
-    ``maxScripPerReq`` when a subscription is larger than one request may
-    carry (datafeed plan, "There are two limits, not one")."""
     if size <= 0:
         yield items
         return
@@ -85,176 +87,149 @@ def chunk(items: Sequence[Any], size: int) -> Iterator[Sequence[Any]]:
         yield items[start:start + size]
 
 
-# --------------------------------------------------------------------------
-# Message classification
-# --------------------------------------------------------------------------
-
-
-def classify_message(raw: Any) -> dict:
-    """Classifies one decoded JSON message from the socket.
-
-    - ``{"kind": "auth_ack", "ok", "st_code", "msg", "max_scrip_per_conn",
-      "max_scrip_per_req"}`` — the response to the ``cn`` auth frame, a bare
-      object (datafeed plan, Phase 0 "Settled").
-    - ``{"kind": "sub_ack", "items": [...]}`` — the response to a
-      subscribe/unsubscribe frame, an array of ``{"stat", "type", ...}``.
-    - ``{"kind": "ticks", "items": [...]}`` — a delta tick frame, an array of
-      per-instrument objects.
-    - ``{"kind": "unknown", "raw": raw}`` — anything else, never raised on;
-      the caller logs and moves on rather than crashing the socket loop over
-      a frame shape it does not recognise.
-    """
-    if isinstance(raw, dict) and raw.get("type") == "cn":
-        return {
-            "kind": "auth_ack",
-            "ok": raw.get("stat") == "Ok",
-            "st_code": raw.get("stCode"),
-            "msg": raw.get("msg"),
-            "max_scrip_per_conn": raw.get("maxScripPerConn"),
-            "max_scrip_per_req": raw.get("maxScripPerReq"),
-        }
-
-    if isinstance(raw, list):
-        items = [item for item in raw if isinstance(item, dict)]
-        if items and all(item.get("type") in ("sub", "unsub") and "stat" in item for item in items):
-            return {"kind": "sub_ack", "items": items}
-        return {"kind": "ticks", "items": items}
-
-    return {"kind": "unknown", "raw": raw}
-
-
-def auth_ack_error(classified: dict):
-    """Builds the typed error for a ``"kind": "auth_ack", "ok": False``
-    classification. Returns ``None`` when ``ok`` is true."""
-    if classified["ok"]:
-        return None
-    return auth_error_from_ack(classified.get("st_code"), classified.get("msg"))
-
-
-# --------------------------------------------------------------------------
-# Per-instrument merge state and tick application
-# --------------------------------------------------------------------------
-
-
-@dataclass
-class InstrumentState:
-    """Mutable per-instrument merge state. One instance per (route tag,
-    feed segment, feed identifier) — see client.py's subscription registry.
-    Ticks are deltas, so every field here is "last known good", overwritten
-    only when a new tick actually carries that field."""
-
-    scrip_key: str
-    quote_fields: Dict[str, Any] = field(default_factory=dict)
-    quote_extra: Dict[str, Any] = field(default_factory=dict)
-    top_of_book: Dict[str, Any] = field(default_factory=dict)
-    depth_fields: Dict[str, Any] = field(default_factory=dict)
-    depth_extra: Dict[str, Any] = field(default_factory=dict)
-    index_fields: Dict[str, Any] = field(default_factory=dict)
-    index_extra: Dict[str, Any] = field(default_factory=dict)
-
-
-def apply_quote_tick(state: InstrumentState, tick: Dict[str, Any]) -> Tuple[Optional[Quote], Optional[Depth]]:
-    """One ``sf`` tick item. A FULL-mode market-watch tick carries quote
-    fields and top-of-book fields together; they are merged into separate
-    state and emitted as two independent, independently-triggered events —
-    a tick that only moves ``ltp`` yields a quote event and no depth event
-    at all (datafeed plan, "One frame, two events")."""
-    quote_changed = set()
-    for wire_key, raw_value in tick.items():
-        if wire_key in _META_KEYS or wire_key in TOP_OF_BOOK_WIRE_KEYS:
-            continue
-        mapped = QUOTE_FIELDS.get(wire_key)
-        if mapped is None:
-            state.quote_extra[wire_key] = raw_value
-            continue
-        name, parser = mapped
-        state.quote_fields[name] = parser(raw_value)
-        quote_changed.add(name)
-
-    top_changed = set()
-    for wire_key in (
-        TOP_OF_BOOK_BID_PRICE_KEY, TOP_OF_BOOK_BID_QTY_KEY, TOP_OF_BOOK_ASK_PRICE_KEY, TOP_OF_BOOK_ASK_QTY_KEY,
-    ):
-        if wire_key in tick:
-            state.top_of_book[wire_key] = tick[wire_key]
-            top_changed.add(wire_key)
-
-    quote_event = None
-    if quote_changed:
-        quote_event = Quote(
-            scrip_key=state.scrip_key, changed_fields=frozenset(quote_changed),
-            extra=dict(state.quote_extra), **state.quote_fields,
-        )
-
-    depth_event = None
-    if top_changed:
-        bid_price = parse_decimal(state.top_of_book.get(TOP_OF_BOOK_BID_PRICE_KEY))
-        bid_qty = parse_int(state.top_of_book.get(TOP_OF_BOOK_BID_QTY_KEY))
-        ask_price = parse_decimal(state.top_of_book.get(TOP_OF_BOOK_ASK_PRICE_KEY))
-        ask_qty = parse_int(state.top_of_book.get(TOP_OF_BOOK_ASK_QTY_KEY))
-        depth_event = Depth(
-            scrip_key=state.scrip_key, level_count=1, source="quote",
-            bids=[DepthLevel(price=bid_price, quantity=bid_qty, orders=None)],
-            asks=[DepthLevel(price=ask_price, quantity=ask_qty, orders=None)],
-            changed_fields=frozenset(top_changed),
-        )
-
-    return quote_event, depth_event
-
-
-def apply_depth_tick(state: InstrumentState, tick: Dict[str, Any]) -> Optional[Depth]:
-    """One ``dp`` tick item: five bid/ask levels. Level *n* pairs the price
-    at ``bp``/``bp{n-1}`` with the order count at ``bno{n}`` — the two
-    numbering bases the datafeed plan warns about getting wrong."""
+def merge(state: State, indices: Sequence[int], values: Sequence[int]) -> Set[int]:
+    """Applies one delta to ``state`` and returns the indices it carried."""
     changed = set()
-    for wire_key, raw_value in tick.items():
-        if wire_key in _META_KEYS:
-            continue
-        parser = DEPTH_KEY_PARSERS.get(wire_key)
-        if parser is None:
-            state.depth_extra[wire_key] = raw_value
-            continue
-        state.depth_fields[wire_key] = parser(raw_value)
-        changed.add(wire_key)
+    for index, value in zip(indices, values):
+        if index >= 0:
+            state[index] = value
+            changed.add(index)
+    return changed
 
+
+def _scale(state: State, multiplier_at: int, precision_at: int) -> Tuple[int, int]:
+    multiplier = state.get(multiplier_at) or 1
+    precision = state.get(precision_at)
+    if precision is None or not 0 <= precision <= 8:
+        precision = 2
+    return max(multiplier, 1), precision
+
+
+def _price(raw: int, multiplier: int, precision: int) -> Decimal:
+    value = Decimal(raw).scaleb(-precision)
+    return value if multiplier == 1 else value / multiplier
+
+
+def ist_datetime(seconds: int) -> Optional[datetime]:
+    """Epoch seconds -> naive IST wall-clock time; ``None`` when unset."""
+    if seconds <= 0:
+        return None
+    return datetime.fromtimestamp(seconds, IST).replace(tzinfo=None)
+
+
+def _fields(state: State, table: Dict[int, Tuple[str, str]], scale: Tuple[int, int]) -> Dict[str, Any]:
+    out: Dict[str, Any] = {}
+    extra: Dict[str, int] = {}
+    for index, raw in state.items():
+        mapped = table.get(index)
+        if mapped is None:
+            extra[str(index)] = raw
+            continue
+        name, kind = mapped
+        if kind == PRICE:
+            out[name] = _price(raw, *scale)
+        elif kind == TIME:
+            out[name] = ist_datetime(raw)
+        else:
+            out[name] = raw
+    out["extra"] = extra
+    return out
+
+
+def _derive_change(fields: Dict[str, Any], last_key: str, precision: int) -> None:
+    """Change and percent from the previous close when it is known, else the
+    previous close from the feed's own change."""
+    last = fields.get(last_key)
+    if last is None:
+        return
+    previous = fields.get("previous_close")
+    if previous is not None and previous > 0:
+        fields["change"] = last - previous
+    elif fields.get("change") is not None:
+        previous = last - fields["change"]
+        fields["previous_close"] = previous
+    else:
+        return
+    if previous:
+        step = Decimal(1).scaleb(-max(precision, 2))
+        fields["change_percent"] = (fields["change"] / previous * 100).quantize(step, rounding=ROUND_HALF_UP)
+
+
+def _changed_names(changed: Set[int], table, last_index: int, close_index: int, fields) -> frozenset:
+    names = {table[i][0] for i in changed if i in table}
+    if last_index in changed or close_index in changed:
+        names.update(n for n in ("change", "change_percent") if n in fields)
+    return frozenset(names)
+
+
+def build_quote(scrip_key: str, state: State, changed: Set[int]) -> Optional[Quote]:
     if not changed:
         return None
-
-    def levels(price_keys, qty_keys, order_keys) -> List[DepthLevel]:
-        return [
-            DepthLevel(
-                price=state.depth_fields.get(p), quantity=state.depth_fields.get(q),
-                orders=state.depth_fields.get(o),
-            )
-            for p, q, o in zip(price_keys, qty_keys, order_keys)
-        ]
-
-    return Depth(
-        scrip_key=state.scrip_key, level_count=5, source="depth",
-        bids=levels(DEPTH_BID_PRICE_KEYS, DEPTH_BID_QTY_KEYS, DEPTH_BID_ORDER_KEYS),
-        asks=levels(DEPTH_ASK_PRICE_KEYS, DEPTH_ASK_QTY_KEYS, DEPTH_ASK_ORDER_KEYS),
-        extra=dict(state.depth_extra), changed_fields=frozenset(changed),
+    multiplier, precision = _scale(state, 23, 24)
+    fields = _fields(state, QUOTE_FIELDS, (multiplier, precision))
+    _derive_change(fields, "last_traded_price", precision)
+    return Quote(
+        scrip_key=scrip_key, changed_fields=_changed_names(changed, QUOTE_FIELDS, 5, 21, fields), **fields
     )
 
 
-def apply_index_tick(state: InstrumentState, tick: Dict[str, Any]) -> Optional[IndexTick]:
-    """One ``if`` tick item."""
-    changed = set()
-    for wire_key, raw_value in tick.items():
-        if wire_key in _META_KEYS:
-            continue
-        mapped = INDEX_FIELDS.get(wire_key)
-        if mapped is None:
-            state.index_extra[wire_key] = raw_value
-            continue
-        name, parser = mapped
-        state.index_fields[name] = parser(raw_value)
-        changed.add(name)
+def build_top_of_book(scrip_key: str, state: State, changed: Set[int]) -> Optional[Depth]:
+    """The one-level book a full-mode quote tick carries, when it moved."""
+    if not changed & _TOP_OF_BOOK:
+        return None
+    scale = _scale(state, 23, 24)
 
+    def price(index: int) -> Optional[Decimal]:
+        return _price(state[index], *scale) if index in state else None
+
+    moved = set()
+    if changed & {9, 11}:
+        moved.add("bids")
+    if changed & {10, 12}:
+        moved.add("asks")
+    return Depth(
+        scrip_key=scrip_key, level_count=1, source="quote",
+        bids=[DepthLevel(price=price(9), quantity=state.get(11))],
+        asks=[DepthLevel(price=price(10), quantity=state.get(12))],
+        changed_fields=frozenset(moved),
+    )
+
+
+def build_depth(scrip_key: str, state: State, changed: Set[int]) -> Optional[Depth]:
     if not changed:
         return None
+    scale = _scale(state, DEPTH_MULTIPLIER, DEPTH_PRECISION)
 
+    def side(price_at: int, quantity_at: int, orders_at: int) -> Tuple[List[DepthLevel], bool]:
+        levels = []
+        moved = False
+        for level in range(DEPTH_LEVELS):
+            price = state.get(price_at + level)
+            levels.append(DepthLevel(
+                price=None if price is None else _price(price, *scale),
+                quantity=state.get(quantity_at + level),
+                orders=state.get(orders_at + level),
+            ))
+            moved = moved or bool(changed & {price_at + level, quantity_at + level, orders_at + level})
+        return levels, moved
+
+    bids, bids_moved = side(DEPTH_BID_PRICE, DEPTH_BID_QTY, DEPTH_BID_ORDERS)
+    asks, asks_moved = side(DEPTH_ASK_PRICE, DEPTH_ASK_QTY, DEPTH_ASK_ORDERS)
+    names = {name for name, moved in (("bids", bids_moved), ("asks", asks_moved)) if moved}
+    last_named = DEPTH_PRECISION  # indices 2..33 are all named above
+    return Depth(
+        scrip_key=scrip_key, level_count=5, source="depth", bids=bids, asks=asks,
+        extra={str(i): v for i, v in state.items() if i < 2 or i > last_named}, changed_fields=frozenset(names),
+    )
+
+
+def build_index(scrip_key: str, index_name: str, state: State, changed: Set[int]) -> Optional[IndexTick]:
+    if not changed:
+        return None
+    multiplier, precision = _scale(state, 10, 11)
+    fields = _fields(state, INDEX_FIELDS, (multiplier, precision))
+    _derive_change(fields, "index_value", precision)
     return IndexTick(
-        scrip_key=state.scrip_key, changed_fields=frozenset(changed),
-        extra=dict(state.index_extra), **state.index_fields,
+        scrip_key=scrip_key, index_name=index_name,
+        changed_fields=_changed_names(changed, INDEX_FIELDS, 2, 3, fields), **fields,
     )

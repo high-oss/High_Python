@@ -65,10 +65,13 @@ class Logger:
             return
         formatted = _format(level, message)
         sink_method: Callable[..., None] = getattr(self._sink, level)
-        if detail is None:
-            sink_method(formatted)
-        else:
-            sink_method(formatted, detail)
+        try:
+            if detail is None:
+                sink_method(formatted)
+            else:
+                sink_method(formatted, detail)
+        except Exception:  # noqa: BLE001 — a sink's bug must not break the caller
+            pass
 
 
 class _ConsoleSink:

@@ -8,9 +8,69 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Datafeed argument models `FeedExchange`, `ScripKey`, `FeedMode` and
+  `FeedRequest`, the named `FeedChannel`s, and `mode=` on the quote and index
+  methods.
+- `Quote` gains best bid/ask price and quantity, previous open interest and
+  open interest change; `IndexTick` gains the 52-week range and scaling
+  fields; every event has `kind`. New `FeedTick`, and `ClientMessage` with
+  `add_message_listener`.
 - `high.profile.get` on both clients (`GET /profile`): the account holder's
   identity, demat and bank details as a `Profile`. PAN, Aadhaar and bank
   account numbers are masked to their last four characters.
+- `scrips.technicals` on both clients (`POST /scrips/technicals`): indicator
+  values for up to 5 NSE/BSE equity or index instruments. Needs the data plan.
+- `scrips.option_chain` accepts `includeGreeks` and `rate`, and returns each
+  leg's `analytics` plus `summary` and `pricing`. Earlier versions dropped all
+  of these silently.
+- `Funds.normalMarginUtilised` and `Funds.mtfMarginUtilised`,
+  `Touchline.volume`, `AccessToken.dataPlan`, `OrderCharges.funding` and
+  `MarketStatus.ocassion` (spelt as the API spells it). Earlier versions
+  dropped these silently.
+- `HighApiError.order_id`: the order number of an `ORDER_REJECTED` order the
+  broker had registered.
+- `historical` and `intraday` accept the `MCX` and `NSECDS` exchange segments.
+- New `ERROR_CODES` entries from the contract's catalogue.
+
+### Changed
+
+- **The datafeed now runs on the HyperSync datafeed library**, vendored in the
+  package (`THIRD-PARTY-NOTICES.md`), and connects to
+  `wss://open-feed.high.live`. The old `openapi-feed.high.live` host does not
+  exist. The runtime dependency `websockets` is replaced by
+  `websocket-client`.
+- Only one datafeed connection per process; a second one raises.
+- A datafeed connection silent for 30 seconds is dropped and reconnected.
+- A close with code 1000 or 1008 in place of an answer to the token raises
+  `HighFeedAuthError` and is not retried.
+- Once a quote is no longer held in full mode its full-only fields are `None`,
+  not the last values seen.
+- The datafeed reconnect delay is capped at 10 seconds, and starts over only
+  after a connection has lasted 30 seconds.
+- A datafeed connection holds up to 2000 unique scrip keys, or fewer if the
+  server says so; quotes and depth of one instrument count once. Calls are split
+  into requests of at most 100 keys.
+- At most 10,000 unread datafeed events are kept for the async iterator; the
+  oldest are dropped first.
+- An exception from a `log_sink` is ignored instead of reaching the caller, for
+  the REST clients as well as the feed.
+- Indices subscribe in lite mode unless `mode="full"` is passed.
+- A rejected token raises `HighFeedAuthError` itself; the server gives no
+  reason, so `HighFeedNoDataPlanError` and `HighFeedInvalidTokenError` are no
+  longer raised.
+- `Quote.trading_symbol` is always `None`. `Depth.changed_fields` is `bids`
+  and/or `asks`. `extra` is keyed by field number, with integer values.
+- Snapshotting a key that is not subscribed subscribes it.
+- The index table follows the HIGH app: `NSE@26002`, `26020`, `26034`,
+  `26040`, `26044` and `26046` are no longer ambiguous, and `NSE@26144`
+  (Nifty Housing) is added.
+- **MCX quantities are in units** (lots × lot size), like every other
+  exchange, in order placement, modification, the order book, trades,
+  positions and exit. This is an API behaviour change: code that sent or read
+  MCX quantities as lots must convert. A quantity that is not a whole number
+  of lots is rejected with `QUANTITY_NOT_IN_LOTS`.
+- `Funds` requires `normalMarginUtilised` and `mtfMarginUtilised`, as the
+  contract now does.
 
 ## [0.1.0] — 2026-10-24
 

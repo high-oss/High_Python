@@ -13,9 +13,9 @@ pip install high-openapi
 Python 3.9 or newer. Runtime dependencies: [`httpx`](https://www.python-httpx.org/)
 (sync and async transport), [`pydantic`](https://docs.pydantic.dev/) v2
 (request validation and response models), and
-[`websockets`](https://websockets.readthedocs.io/) (the live datafeed client,
-`HighFeed`/`AsyncHighFeed` — see [Live datafeed](#live-datafeed) below).
-Nothing else.
+[`websocket-client`](https://github.com/websocket-client/websocket-client)
+(the live datafeed client, `HighFeed`/`AsyncHighFeed` — see
+[Live datafeed](#live-datafeed) below). Nothing else.
 
 ## Quickstart
 
@@ -91,6 +91,7 @@ The SDK covers the **TOTP flow**, which is one call:
 high = HighClient(api_key=api_key)
 
 token = high.auth.generate_access_token(client_id="C1", t_otp="123456")
+token.dataPlan                # Data API subscription at the time of issue
 
 # Use it for everything else.
 trading = HighClient(access_token=token.accessToken)
@@ -105,10 +106,9 @@ means a new client.
 
 It wraps the TOTP endpoint and nothing else from the auth area. The redirect
 consent flow (`/auth/generate-consent`, `/auth/login`, `/auth/consume-consent`)
-is built around a browser page only a human can complete, and token
-introspection (`/auth/validate-token`) is not wrapped either — a caller learns
-a token is invalid from the next call's 401. If you need those endpoints, call
-them directly.
+is built around a browser page only a human can complete. If you need it, call
+those endpoints directly. A caller learns a token is invalid from the next
+call's 401.
 
 ## Errors
 
@@ -127,6 +127,7 @@ except HighApiError as error:
     error.request_id     # quote this in support tickets
     error.messages         # validation errors return several
     error.body               # the parsed payload, for a non-standard error
+    error.order_id           # ORDER_REJECTED only, when the broker registered the order
 ```
 
 `ERROR_CODES` holds the documented catalogue. The gateway can return codes
@@ -212,7 +213,7 @@ the two clients use the idiomatic mechanism for each:
 
 ## Resources
 
-28 operations across six namespaces, methods named per PEP 8:
+29 operations across six namespaces, methods named per PEP 8:
 
 | Namespace | Methods |
 |---|---|
@@ -220,11 +221,11 @@ the two clients use the idiomatic mechanism for each:
 | `orders` | `place` · `modify` · `get` · `cancel` · `list` · `trades` · `trades_for` · `charges` · `margin` |
 | `portfolio` | `positions` · `holdings` · `funds` · `convert_position` · `set_stoploss` · `set_target` · `exit_all_positions` · `exit_position` |
 | `profile` | `get` |
-| `scrips` | `quotes` · `ohlc` · `depth` · `expiries` · `future_data` · `historical` · `intraday` · `option_chain` |
+| `scrips` | `quotes` · `ohlc` · `depth` · `expiries` · `future_data` · `historical` · `intraday` · `option_chain` · `technicals` |
 | `market` | `status` |
 
-`historical`, `intraday`, `set_stoploss` and `set_target` name the instrument
-either by `tradingSymbol` or by `exchangeSegment` + `scripCode`; a body with
+`historical`, `intraday`, `set_stoploss`, `set_target` and each item of
+`technicals`' `scrips` name the instrument either by `tradingSymbol` or by `exchangeSegment` + `scripCode`; a body with
 neither raises `ValidationError` before anything is sent. `set_stoploss`,
 `set_target`, `convert_position` and both exit operations require a static IP
 registered with HIGH, and none of the writes is ever retried.
@@ -234,6 +235,18 @@ envelope is unwrapped for you, and `request_id` reaches you on the error. A
 request body can be passed as a plain `dict` or as the exact generated
 request model (`high_openapi.resources.orders.PlaceOrderRequest`, etc.);
 either way it is validated against the pinned spec before anything is sent.
+
+### Quantities are in units, MCX included
+
+Order placement and modification, the order book, trade book, positions and
+position exit all take and return `quantity` in **units** (lots × lot size),
+on every exchange including MCX. To trade 2 lots of an MCX contract with a lot
+size of 100, send `200`. An MCX quantity that is not a whole number of lots is
+rejected with `QUANTITY_NOT_IN_LOTS`. If your code sent MCX quantities in
+lots, multiply by the lot size.
+
+The one exception is the `quantity` in the response of `orders.charges` (and in
+its `funding` block), which is in lots for instruments with a lot size above 1.
 
 A few shapes worth knowing, because they are not what you might guess:
 
@@ -281,8 +294,80 @@ target = high.portfolio.set_target({**position, "targetPrice": 2600})
 print(target.action.value, target.orderId, target.price)
 ```
 
+`historical` and `intraday` accept `NSE`, `BSE`, `NSEFO`, `BSEFO`, `NSECDS`,
+`NSECDSFO`, `BSECDSFO`, `MCX` and `MCXFO` as `exchangeSegment`.
+
+### Option chain with Greeks
+
+Set `includeGreeks` to add implied volatility and Greeks per leg, plus
+chain-level `summary` and `pricing`. `rate` is the risk-free rate as a
+fraction (0 to 0.25, default 0.065).
+
+```python
+chain = high.scrips.option_chain({
+    "tradingSymbol": "RELIANCE-EQ",
+    "strikeCount": 5,
+    "includeGreeks": True,
+    "rate": 0.065,
+})
+for row in chain.optionChain:
+    if row.call.analytics:
+        print(row.strikePrice, row.call.analytics.iv, row.call.analytics.delta)
+if chain.summary:
+    print(chain.summary.atmIv, chain.summary.pcrOi, chain.summary.maxPain)
+```
+
+`summary` and `pricing` are `None` when the underlying has no quote, a leg's
+`analytics` is `None` when the leg has no price, and any single value that
+cannot be computed is `None`.
+
+### Technical indicators
+
+Up to 5 NSE/BSE equity or index instruments and 30 indicators, at one
+`timeframe` (`"1"`, `"5"`, `"15"` minutes or `"D"`), from closed candles only.
+Needs the data plan.
+
+```python
+technicals = high.scrips.technicals({
+    "scrips": [{"tradingSymbol": "RELIANCE-EQ"}],
+    "timeframe": "D",
+    "indicators": ["SMA_20", "RSI_14", "MACD", "PIVOT_CAMARILLA"],
+})
+for result in technicals.results:
+    if result.error:                       # this scrip failed; the others did not
+        print(result.tradingSymbol, result.error.code)
+        continue
+    data = result.data or {}
+    data.get("SMA_20")                     # a float
+    data.get("MACD")                       # {"macd": ..., "signal": ..., "hist": ...}
+    data.get("PIVOT_CAMARILLA")            # pivot, r1-r4, s1-s4
+```
+
+An indicator without enough history is absent from `data`, so use `.get()`.
+
+| Indicators | Value |
+|---|---|
+| `SMA_` / `EMA_` 5, 10, 20, 50, 100, 200 | number |
+| `RSI_14`, `MACD_HIST`, `STOCHRSI_14`, `ATR_14`, `ADX_14`, `UO`, `ROC`, `WILLR` | number |
+| `STOCH` | `k`, `d` |
+| `MACD` | `macd`, `signal`, `hist` |
+| `DMI_14` | `adx`, `plusDi`, `minusDi` |
+| `PIVOT_CLASSIC`, `PIVOT_FIBONACCI` | `pivot`, `r1`-`r3`, `s1`-`s3` |
+| `PIVOT_CAMARILLA` | `pivot`, `r1`-`r4`, `s1`-`s4` |
+
+### Other response fields
+
+- `portfolio.funds()`: `normalMarginUtilised` and `mtfMarginUtilised`, both
+  positive amounts. `marginUtilized` keeps the broker's sign.
+- `orders.charges()`: `funding` (your share and the broker's) for MTF on an
+  eligible equity, otherwise `None`.
+- `market.status()`: `ocassion` names the holiday or weekend (the spelling is
+  the API's); `None` on a trading day.
+- Quotes: `volume` on derivatives, currently usually `None`.
+
 Runnable versions live in [`examples/`](./examples): `intraday_candles.py`,
-`position_stoploss_target.py`, and their `_async` counterparts.
+`position_stoploss_target.py`, `technicals.py`, and their `_async`
+counterparts.
 
 ### Instrument list
 
@@ -356,143 +441,427 @@ equities = high.instruments.list("equity", timeout_ms=60_000)
 
 ## Live datafeed
 
-`HighFeed` (sync) and `AsyncHighFeed` (async) are a second pair of clients,
-separate from `HighClient`/`AsyncHighClient`, built from the same options and
-credentials. They stream live quotes, market depth and index ticks over a
-WebSocket.
+`HighFeed` (sync) and `AsyncHighFeed` (async) stream live quotes, market depth
+and index values. They are separate from `HighClient`/`AsyncHighClient` and take
+the same options and credentials. The feed host is `wss://open-feed.high.live`.
 
-**Production only.** The feed's host is `openapi-feed.high.live` — there is
-no sandbox feed, so a client resolved to the sandbox environment (whether by
-`environment="sandbox"` or `HIGH_ENVIRONMENT=sandbox`) raises `ValueError` at
-construction, before any socket is opened.
+- [Requirements and install](#requirements-and-install)
+- [Feed quick start](#feed-quick-start)
+- [Scrip keys and exchanges](#scrip-keys-and-exchanges)
+- [Subscribe](#subscribe)
+- [Unsubscribe](#unsubscribe)
+- [Channels and lite/full modes](#channels-and-litefull-modes)
+- [Index feed](#index-feed)
+- [Data models](#data-models)
+- [Events, errors and reconnection](#events-errors-and-reconnection)
+- [Limits and known limitations](#limits-and-known-limitations)
 
-Async — the primary way to consume the feed, one event at a time:
+### Requirements and install
+
+```bash
+pip install high-openapi
+```
+
+Python 3.9 or newer. The feed is part of the package: there is no extra to
+install. It runs on the HyperSync datafeed library, which is included (see
+`THIRD-PARTY-NOTICES.md`), and uses `websocket-client`.
+
+You need an access token. Pass `access_token=`, or set `HIGH_ACCESS_TOKEN`.
+
+| Option | Meaning |
+|---|---|
+| `access_token` | The token to authenticate with (`HIGH_ACCESS_TOKEN`) |
+| `ws_base_url` | Another feed host. `HIGH_WS_BASE_URL` does the same when you pass no `environment` |
+| `timeout_ms` | How long to wait when connecting. Default 30000 |
+| `log_level`, `log_sink` | The same logging options as the REST clients |
+
+The feed is production only. There is no sandbox feed, so
+`environment="sandbox"` raises `ValueError` when the client is constructed.
+
+### Feed quick start
+
+Async. Events are read one at a time from the client:
 
 ```python
 import asyncio
+import os
+
 from high_openapi import AsyncHighFeed, Depth, IndexTick, Quote
 
+
 async def main():
-    feed = AsyncHighFeed(access_token=access_token)
-    await feed.connect()
+    feed = AsyncHighFeed(access_token=os.environ["HIGH_ACCESS_TOKEN"])
+    await feed.connect()  # returns once the server has accepted the token
+    try:
+        await feed.subscribe_quotes(["NSE@2885"])     # quotes, full mode
+        await feed.subscribe_depth(["NSE@2885"])      # five-level market depth
+        await feed.subscribe_indices(["NSE@26000"])   # Nifty 50, lite mode
 
-    await feed.subscribe_quotes(["NSE@2885"])     # touchline (market watch)
-    await feed.subscribe_depth(["NSE@2885"])      # five-level market depth
-    await feed.subscribe_indices(["NSE@26000"])   # Nifty 50
+        async for event in feed:
+            if isinstance(event, Quote):
+                print(event.scrip_key, event.last_traded_price, sorted(event.changed_fields))
+            elif isinstance(event, Depth):
+                print(event.scrip_key, event.level_count, event.bids[0])
+            elif isinstance(event, IndexTick):
+                print(event.index_name, event.index_value)
+    finally:
+        await feed.close()
 
-    async for event in feed:
-        if isinstance(event, Quote):
-            print(event.scrip_key, event.last_traded_price, sorted(event.changed_fields))
-        elif isinstance(event, Depth):
-            print(event.scrip_key, event.level_count, event.bids[0] if event.bids else None)
-        elif isinstance(event, IndexTick):
-            print(event.scrip_key, event.index_value)
-
-    await feed.close()
 
 asyncio.run(main())
 ```
 
-Sync — delivery is by callback:
+Sync. Events are passed to your listener on the feed's own thread:
 
 ```python
+import os
+import time
+
 from high_openapi import HighFeed
 
-feed = HighFeed(access_token=access_token)
-feed.add_listener(lambda event: print(event))
-feed.connect()
-feed.subscribe_quotes(["NSE@2885"])
-# ... later
-feed.close()
+with HighFeed(access_token=os.environ["HIGH_ACCESS_TOKEN"]) as feed:  # closes on exit
+    feed.add_listener(print)
+    feed.connect()
+    feed.subscribe_quotes(["NSE@2885"])
+    time.sleep(60)  # your program's own work
 ```
 
-### Subscribing: indices have their own methods
+Do not call the feed's methods from inside a listener of a `HighFeed`: the call
+would wait on the thread that is running the listener.
 
-Quotes and depth take ordinary HIGH scrip keys (`NSE@2885`, `BSEFO@842150`,
-...) and are translated to the feed's own instrument identifiers internally —
-nothing feed-specific ever reaches the public surface. Indices are
-subscribed by name rather than token, and share the same `NSE@`/`BSE@`
-prefix as cash scrips, so they get their own dedicated methods rather than a
-`kind` argument that could be gotten wrong silently:
+The examples below use a connected `AsyncHighFeed` called `feed`. `HighFeed` has
+the same methods, without `await`.
 
-| Method | Accepts |
+### Scrip keys and exchanges
+
+An instrument is named by its scrip key, `<Exchange>@<Token>`, the same key the
+REST API uses. `NSE@2885` is one example.
+
+| Exchange | Covers |
 |---|---|
-| `subscribe_quotes` / `unsubscribe_quotes` / `snapshot_quotes` | Any non-index scrip key |
-| `subscribe_depth` / `unsubscribe_depth` / `snapshot_depth` | Any non-index scrip key |
-| `subscribe_indices` / `unsubscribe_indices` / `snapshot_indices` | Only a key in the committed index table |
+| `NSE` | NSE cash |
+| `NSEFO` | NSE futures and options |
+| `BSE` | BSE cash |
+| `BSEFO` | BSE futures and options |
+| `MCXFO` | MCX futures and options |
 
-Passing an index key (`NSE@26000`, Nifty 50) to `subscribe_quotes` or
-`subscribe_depth` raises immediately, naming the key and pointing at
-`subscribe_indices` — it is never silently translated by the ordinary prefix
-rule, which would otherwise produce a feed identifier the server does not
-know and simply never tick. The reverse also raises: a non-index key passed
-to `subscribe_indices` names the key and says it is not an index. An
-unsupported or unrecognised key prefix (including MCX spot, which the feed
-does not carry at all) is likewise a clear error naming the key — never a
-silent drop.
+MCX spot (`MCX@`) has no feed and is rejected. Indices use `NSE@` and `BSE@`
+keys too, but have their own methods: see [Index feed](#index-feed).
 
-A handful of scripKeys (six, as of this writing) are a confirmed defect in
-the scrip master itself: the same key maps to two genuinely different
-indices. Those are excluded from the index table entirely and raise
-`HighFeedAmbiguousIndexError` — naming both candidates — from every method,
-quote/depth included. There is no resolution this SDK can guess at safely:
-either candidate would stream under the caller's scrip key with entirely
-plausible-looking prices, so a silently wrong pick would never be noticed.
-
-### Typed models
-
-Every event carries `scrip_key` — the key you subscribed with, never the
-feed's own identifiers — and `changed_fields`, the set of that event's own
-field names which changed in the tick that produced it (ticks are deltas;
-the SDK merges them into a complete snapshot for you, so every field you
-don't touch just keeps its last known value). Unknown wire fields are kept
-in `extra` rather than dropped. Prices are `Decimal`, never `float`;
-timestamps are naive `datetime` in IST (the feed carries no timezone).
-
-| Model | From | Notes |
-|---|---|---|
-| `Quote` | `subscribe_quotes` | `last_traded_price`, `open`, `high`, `low`, `change`, `change_percent`, `volume`, ... |
-| `Depth` | `subscribe_quotes` *and* `subscribe_depth` | `level_count` is `1` (top-of-book, split out of a quote tick) or `5` (the dedicated depth feed) — a 1-level book is never presented as a 5-level one |
-| `IndexTick` | `subscribe_indices` | `index_value`, `open`, `high`, `low`, `change`, `change_percent` |
-
-A quote subscription can raise **two** kinds of event: `Quote` for the price
-fields, and a 1-level `Depth` for the best bid/ask, whenever the wire tick
-that produced them actually carried each side's fields — a tick that only
-moves the last traded price raises a `Quote` and no `Depth` at all.
-
-### Reconnection
-
-On a transport failure, the client backs off, reconnects, re-authenticates,
-and re-subscribes everything that was subscribed before it reports itself
-connected again — a network blip should never mean a feed that silently
-stops delivering.
-
-A rejected auth (`"stat":"NotOk"` — no active Data API subscription, an
-invalid or expired token, or a malformed request) is different: it is
-**never retried and never reconnected**, because the server will keep
-refusing. It raises `HighFeedAuthError` (or a more specific
-`HighFeedNoDataPlanError`/`HighFeedInvalidTokenError` when the
-acknowledgement's message says so), carrying the gateway's own `st_code` and
-`msg`.
+Every method that takes keys accepts a string, a `ScripKey`, a list of either,
+or a `FeedRequest`:
 
 ```python
-from high_openapi import HighFeedAuthError, HighFeedKeyError, HighFeedLimitError
+from high_openapi.feed import FeedExchange, FeedMode, FeedRequest, ScripKey
 
-try:
-    await feed.connect()
-except HighFeedAuthError as error:
-    print(f"feed auth failed: stCode={error.st_code} msg={error.msg}")
+key = ScripKey(FeedExchange.NSE, "2885")
+assert key == ScripKey.parse("NSE@2885")
+assert str(key) == "NSE@2885"
+
+request = FeedRequest([key], FeedMode.LITE)
+await feed.subscribe_quotes(request)
+await feed.unsubscribe_quotes(request)
 ```
 
-`HighFeedKeyError` (carrying `.key`) covers every translation failure —
-unknown prefix, unsupported segment, an index key on the wrong method, or
-vice versa. Its subtype `HighFeedAmbiguousIndexError` (carrying `.candidates`
-too) is raised instead for one of the six scripKeys the scrip master maps to
-more than one index. `HighFeedLimitError` (carrying `.requested`/`.limit`) is raised
-when a subscription would exceed the connection's own `maxScripPerConn`,
-read off the auth acknowledgement; a subscription within that limit but
-larger than `maxScripPerReq` is split across multiple requests
-automatically.
+All keys in one call are checked before anything is sent. If one is wrong, the
+call raises `HighFeedKeyError` and none of them is subscribed.
+
+### Subscribe
+
+| Method | Delivers | Keys | Default mode |
+|---|---|---|---|
+| `subscribe_quotes(keys, mode=None)` | `Quote`, and a one-level `Depth` in full mode | Any non-index key | full |
+| `subscribe_depth(keys)` | Five-level `Depth` | Any non-index key | (one mode) |
+| `subscribe_indices(keys, mode=None)` | `IndexTick` | Index keys | lite |
+
+```python
+await feed.subscribe_quotes(["NSE@2885", "BSE@500325"], mode="lite")
+await feed.subscribe_depth("NSE@2885")
+await feed.subscribe_indices("NSE@26000", mode="full")
+```
+
+`snapshot_quotes`, `snapshot_depth` and `snapshot_indices` take the same
+arguments and deliver the current values through the normal events:
+
+```python
+await feed.snapshot_quotes("NSE@2885")
+```
+
+The feed has no one-off request for an instrument you are not subscribed to. A
+snapshot of a key you do not hold in that mode therefore subscribes it, and it
+stays subscribed until you unsubscribe.
+
+### Unsubscribe
+
+Each call removes one subscription: the keys you name, of that kind, in that
+mode. **Leaving out `mode` means the method's default mode, not every mode.**
+
+| Call | Removes | Leaves in place |
+|---|---|---|
+| `unsubscribe_quotes(keys)` | Full-mode quotes | Lite quotes, depth |
+| `unsubscribe_quotes(keys, mode="full")` | Full-mode quotes | Lite quotes, depth |
+| `unsubscribe_quotes(keys, mode="lite")` | Lite-mode quotes | Full quotes, depth |
+| `unsubscribe_depth(keys)` | Market depth | Quotes |
+| `unsubscribe_indices(keys)` | Lite-mode index | Full-mode index |
+| `unsubscribe_indices(keys, mode="lite")` | Lite-mode index | Full-mode index |
+| `unsubscribe_indices(keys, mode="full")` | Full-mode index | Lite-mode index |
+
+A `FeedRequest` without a mode follows the same defaults. Unsubscribing
+something you do not hold does nothing. There is no "unsubscribe everything"
+call; `close()` ends them all.
+
+```python
+await feed.subscribe_quotes("NSE@2885", mode="lite")
+
+await feed.unsubscribe_quotes("NSE@2885")               # removes nothing: only lite is held
+await feed.unsubscribe_quotes("NSE@2885", mode="lite")  # removes it
+await feed.unsubscribe_depth("NSE@2885")
+await feed.unsubscribe_indices("NSE@26000", mode="full")
+```
+
+### Channels and lite/full modes
+
+Pass `mode="lite"`, `mode="full"`, or the `FeedMode` enum.
+
+- **Quotes.** A lite quote has `last_traded_price`, `previous_close`, `change`,
+  `change_percent`, `multiplier` and `precision`. A full quote can carry every
+  field of [`Quote`](#quote). On a lite-only subscription every other field is
+  `None`.
+- **Indices.** Lite and full carry the same [`IndexTick`](#indextick) fields.
+
+The SDK sends each kind of subscription on a fixed channel. `FeedChannel` names
+them for reference; you never pass one.
+
+| `FeedChannel` | Number | Carries |
+|---|---|---|
+| `LITE` | 1 | Quotes, lite mode |
+| `FULL` | 2 | Quotes, full mode |
+| `DEPTH` | 3 | Market depth |
+| `INDEX` | 4 | Indices, lite mode |
+| `INDEX_FULL` | 5 | Indices, full mode |
+
+**To switch a subscription from one mode to the other,** subscribe in the new
+mode and then unsubscribe the old one. In that order there is no gap.
+
+```python
+from high_openapi.feed import FeedMode
+
+await feed.subscribe_quotes("NSE@2885", mode=FeedMode.FULL)
+
+# full -> lite
+await feed.subscribe_quotes("NSE@2885", mode=FeedMode.LITE)
+await feed.unsubscribe_quotes("NSE@2885", mode=FeedMode.FULL)
+
+# lite -> full
+await feed.subscribe_quotes("NSE@2885", mode=FeedMode.FULL)
+await feed.unsubscribe_quotes("NSE@2885", mode=FeedMode.LITE)
+```
+
+Indices switch the same way with `subscribe_indices` and `unsubscribe_indices`.
+
+You may also hold a key in both modes. There is then still a single series of
+events for it, not one per mode, with the full fields.
+
+Once you drop full mode for a quote, the full-only fields become `None` instead
+of keeping values that no longer update. If you go back to full, they return
+when the server next sends the instrument.
+
+### Index feed
+
+```python
+await feed.subscribe_indices(["NSE@26000", "NSE@26009"])   # Nifty 50, Nifty Bank
+await feed.subscribe_indices("NSE@26000", mode="full")
+await feed.unsubscribe_indices(["NSE@26000", "NSE@26009"])
+await feed.unsubscribe_indices("NSE@26000", mode="full")
+```
+
+Index methods accept only the index keys the SDK knows the feed carries. A
+non-index key passed to `subscribe_indices`, or an index key passed to
+`subscribe_quotes` or `subscribe_depth`, raises `HighFeedKeyError`.
+
+### Data models
+
+All are frozen pydantic models, dataclasses or enums, importable from
+`high_openapi.feed`. Prices are `Decimal` with scaling already applied,
+quantities are `int`, and timestamps are naive `datetime` values in IST.
+
+#### Argument models
+
+| Model | Fields | Meaning |
+|---|---|---|
+| `ScripKey` | `exchange: FeedExchange`, `token: str` | One instrument. The token must be digits |
+| `FeedRequest` | `scrip_keys: tuple[ScripKey, ...]`, `mode: FeedMode \| None` | Keys plus an optional mode. Depth ignores the mode |
+| `FeedMode` | `LITE = "lite"`, `FULL = "full"` | How much each quote carries |
+| `FeedExchange` | `NSE`, `NSEFO`, `BSE`, `BSEFO`, `MCXFO` | The exchanges the feed covers |
+| `FeedChannel` | `LITE`, `FULL`, `DEPTH`, `INDEX`, `INDEX_FULL` | Channel numbers, for reference only |
+
+#### Events
+
+The feed delivers `Quote`, `Depth` and `IndexTick` (together, `FeedEvent`).
+Updates from the server are partial. The SDK merges them, so an event holds the
+last known value of every field received since the connection opened. A field
+not yet received, or not carried by your mode, is `None`. All three have:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `scrip_key` | `str` | The key you subscribed with |
+| `kind` | `str` | `"quote"`, `"depth"` or `"index"` |
+| `changed_fields` | `frozenset[str]` | Which of this model's fields the update carried |
+| `extra` | `dict[str, int]` | Raw values of fields this version does not name, keyed by field number |
+
+#### Quote
+
+| Field | Type | Meaning |
+|---|---|---|
+| `trading_symbol` | `str \| None` | Always `None`: the datafeed library does not deliver it |
+| `last_traded_price` | `Decimal \| None` | Price of the last trade |
+| `last_traded_quantity` | `int \| None` | Quantity of the last trade |
+| `last_traded_time` | `datetime \| None` | Time of the last trade |
+| `volume` | `int \| None` | Quantity traded today |
+| `turnover` | `Decimal \| None` | Value traded today |
+| `average_trade_price` | `Decimal \| None` | Today's average trade price |
+| `open`, `high`, `low` | `Decimal \| None` | Today's prices |
+| `previous_close` | `Decimal \| None` | Previous close |
+| `year_high`, `year_low` | `Decimal \| None` | 52-week high and low |
+| `change` | `Decimal \| None` | Last price minus previous close |
+| `change_percent` | `Decimal \| None` | `change` as a percentage of the previous close |
+| `best_bid_price`, `best_ask_price` | `Decimal \| None` | Best prices in the book |
+| `best_bid_quantity`, `best_ask_quantity` | `int \| None` | Quantity at the best prices |
+| `total_buy_quantity`, `total_sell_quantity` | `int \| None` | Pending quantity on each side |
+| `open_interest` | `int \| None` | Open interest (derivatives) |
+| `previous_open_interest` | `int \| None` | Previous open interest |
+| `open_interest_change` | `int \| None` | Change in open interest, only if the server sends it |
+| `open_interest_change_percent` | `Decimal \| None` | The same as a percentage, only if the server sends it |
+| `lower_circuit_limit`, `upper_circuit_limit` | `Decimal \| None` | Price band |
+| `feed_time` | `datetime \| None` | When the feed sent the update |
+| `multiplier` | `Decimal \| None` | Price scaling factor, already applied |
+| `precision` | `int \| None` | Price decimal places, already applied |
+
+#### Depth
+
+| Field | Type | Meaning |
+|---|---|---|
+| `level_count` | `1` or `5` | `5` from `subscribe_depth`; `1` for the best bid and ask taken from a full-mode quote |
+| `source` | `"quote"` or `"depth"` | Which subscription produced it |
+| `bids`, `asks` | `list[DepthLevel]` | Best level first |
+
+`changed_fields` holds `bids`, `asks` or both.
+
+`DepthLevel`:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `price` | `Decimal \| None` | Price of the level |
+| `quantity` | `int \| None` | Quantity at that price |
+| `orders` | `int \| None` | Number of orders; always `None` in a one-level book |
+
+#### IndexTick
+
+| Field | Type | Meaning |
+|---|---|---|
+| `index_name` | `str \| None` | The index's name on the feed |
+| `index_value` | `Decimal \| None` | Current value |
+| `previous_close` | `Decimal \| None` | Previous close |
+| `open`, `high`, `low` | `Decimal \| None` | Today's values |
+| `year_high`, `year_low` | `Decimal \| None` | 52-week high and low |
+| `change`, `change_percent` | `Decimal \| None` | Against the previous close |
+| `feed_time` | `datetime \| None` | When the feed sent the update |
+| `multiplier`, `precision` | `Decimal \| None`, `int \| None` | Scaling, already applied |
+
+#### FeedTick and ClientMessage
+
+`FeedTick.of(event)` wraps any event in one shape, for code that treats them
+alike: `kind`, `scrip_key`, `data` (the event) and `changed_fields`.
+
+`ClientMessage` has one field, `message: str`: a text message from the feed
+server. It is delivered only to message listeners.
+
+### Events, errors and reconnection
+
+Both clients offer `add_listener(callback)`, `remove_listener(callback)`,
+`add_message_listener(callback)` and `remove_message_listener(callback)`.
+`AsyncHighFeed` can also be read with `async for`, which ends after `close()`.
+An exception raised by a listener is logged, and one raised by your `log_sink`
+is ignored. Neither stops the feed or its reconnection.
+
+```python
+def on_message(message):
+    print(message.message)
+
+feed.add_message_listener(on_message)
+feed.remove_message_listener(on_message)
+```
+
+**Reconnection.** When a connection is lost the client waits, reconnects and
+restores every subscription and its mode. Delivery then resumes. The wait starts
+at about a quarter of a second and doubles after each failed attempt, up to 10
+seconds; it keeps trying until you call `close()`. The delay starts over only
+after a connection has lasted 30 seconds. A
+connection that goes silent counts as lost: after 15 seconds with nothing from
+the server the client sends a request it expects an answer to, and after 30
+seconds with none it reconnects. There is no reconnect event; reconnection is
+reported in the log. Subscribe, unsubscribe and snapshot calls made while
+reconnecting raise `HighFeedError`.
+
+**A rejected token is never retried.** `connect()` raises `HighFeedAuthError`.
+If the rejection happens on a reconnect, `async for` raises it, and so does
+every later call on the client: create a new client with a new token. A
+`HighFeed` that only listens is told nothing apart from the error log until you
+next call it. A server that takes the token and closes with code 1000 or 1008
+without answering counts as a rejection too (`st_code` is then the close code).
+A cut connection or any other close code is retried.
+
+| Exception | Raised when | Extra attributes |
+|---|---|---|
+| `HighFeedError` | Base class. Also: cannot connect, not connected, closed, or another feed is connected | |
+| `HighFeedAuthError` | The server refused the token or the account's data access | `st_code`, `msg` |
+| `HighFeedKeyError` | A key is malformed, unsupported, or given to the wrong method | `key` |
+| `HighFeedAmbiguousIndexError` | An index key stands for more than one index (none does at present) | `key`, `candidates` |
+| `HighFeedLimitError` | A subscription would exceed the connection limit | `requested`, `limit` |
+
+The server does not say why it refused a token, so a bad token and a missing
+data plan look the same. `HighFeedNoDataPlanError` and
+`HighFeedInvalidTokenError` are exported but not currently raised.
+
+An unknown mode, or a mode that disagrees with the one in a `FeedRequest`,
+raises `ValueError`.
+
+```python
+from high_openapi.feed import HighFeedKeyError
+
+try:
+    await feed.subscribe_quotes("MCX@1")
+except HighFeedKeyError as error:
+    print(error.key, error)
+```
+
+### Limits and known limitations
+
+- **One connected feed per process.** A second `connect()` raises
+  `HighFeedError` until the first feed is closed.
+- **At most 5 connections per API key,** counted across all your programs and
+  machines. The SDK cannot see the others and does not enforce this. Close feeds
+  you no longer need.
+- **Up to 2000 scrip keys per connection,** or fewer if the server says so.
+  Each instrument or index counts once, however you hold it: quotes, depth, lite,
+  full. A call that would go over raises `HighFeedLimitError` and sends nothing.
+- **Up to 100 keys per request.** Longer lists, including the resubscription
+  after a reconnect, are split for you.
+- **A batch that fails does not stop the others.** The call does not raise: a
+  warning is logged, the keys stay subscribed as far as the client is concerned,
+  and they are sent again on the next reconnect. To retry at once, call the same
+  subscribe method again.
+- **At most 10,000 unread events are kept.** They wait for `async for`; when the
+  limit is reached the oldest is dropped. Listeners are called for every event,
+  so a listener-only program misses nothing. A reader that falls far behind the
+  feed does, and because updates are already merged, each later event is still
+  complete.
+- A closed client cannot reconnect; create a new one.
+- A subscription the server refuses raises nothing; it is logged as a warning.
+- `Quote.trading_symbol` is always `None`.
+- No sandbox feed, and no feed for MCX spot.
+- The SDK writes no files and prints nothing by default. The datafeed library's
+  log lines go to your `log_sink` at `log_level="debug"`, with the token masked.
 
 ## Regenerating from the spec
 
@@ -507,7 +876,9 @@ python scripts/regenerate.py   # rewrites src/high_openapi/generated/ from that 
 ```
 
 `generated/` is committed and never hand-edited. To move to a newer contract,
-update `spec.lock.json`, regenerate, and commit both.
+update `spec.lock.json`, regenerate, and commit both. The script makes two
+small rewrites to the generator's output (see its docstrings), one of which
+turns `IndicatorValue` into a plain `Union`.
 
 ## Development
 

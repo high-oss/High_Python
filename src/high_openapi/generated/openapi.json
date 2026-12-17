@@ -56,74 +56,6 @@
     }
   ],
   "paths": {
-    "/auth/validate-token": {
-      "get": {
-        "operationId": "validate-token",
-        "tags": [
-          "auth"
-        ],
-        "summary": "Validate an access token",
-        "description": "Returns true when the bearer token is a valid, unexpired access token backed by an active API key, and false (still HTTP 200) otherwise.",
-        "x-plan": "free",
-        "x-status": "live",
-        "x-rate-limit": {
-          "short": {
-            "limit": 5,
-            "per": "minute"
-          },
-          "long": {
-            "limit": 50,
-            "per": "hour"
-          }
-        },
-        "x-static-ip": false,
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "parameters": [],
-        "responses": {
-          "200": {
-            "description": "Success",
-            "content": {
-              "application/json": {
-                "example": {
-                  "requestId": "a1b2c3",
-                  "data": true
-                },
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "requestId",
-                    "data"
-                  ],
-                  "properties": {
-                    "requestId": {
-                      "type": "string"
-                    },
-                    "data": {
-                      "type": "boolean",
-                      "description": "True when the bearer token is valid and its credential is active."
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/auth/generate-access-token": {
       "get": {
         "operationId": "generate-access-token",
@@ -183,7 +115,13 @@
                   "requestId": "a1b2c3",
                   "data": {
                     "accessToken": "eyJhbGciOi...",
-                    "expiresAt": "2026-09-28T06:30:56.123Z"
+                    "expiresAt": "2026-09-28T06:30:56.123Z",
+                    "dataPlan": {
+                      "active": true,
+                      "planCode": "DATA_MONTHLY",
+                      "expiresAt": "2026-10-15T18:29:59.999Z",
+                      "cancelAtPeriodEnd": false
+                    }
                   }
                 },
                 "schema": {
@@ -348,7 +286,13 @@
                   "requestId": "a1b2c3",
                   "data": {
                     "accessToken": "eyJhbGciOi...",
-                    "expiresAt": "2026-09-28T06:30:56.123Z"
+                    "expiresAt": "2026-09-28T06:30:56.123Z",
+                    "dataPlan": {
+                      "active": true,
+                      "planCode": "DATA_MONTHLY",
+                      "expiresAt": "2026-10-15T18:29:59.999Z",
+                      "cancelAtPeriodEnd": false
+                    }
                   }
                 },
                 "schema": {
@@ -502,12 +446,12 @@
                   },
                   "quantity": {
                     "type": "integer",
-                    "description": "Quantity in units (a multiple of lot size for derivatives).",
+                    "description": "Quantity in units (a multiple of lot size for derivatives, MCX included). A quantity that is not a whole number of lots is rejected with QUANTITY_NOT_IN_LOTS on MCX.",
                     "example": 10
                   },
                   "disclosedQuantity": {
                     "type": "integer",
-                    "description": "Disclosed quantity (REGULAR DAY orders only).",
+                    "description": "Disclosed quantity in units (REGULAR DAY orders only).",
                     "example": 0
                   },
                   "price": {
@@ -551,7 +495,7 @@
           }
         },
         "responses": {
-          "200": {
+          "201": {
             "description": "Success",
             "content": {
               "application/json": {
@@ -721,12 +665,12 @@
                   },
                   "quantity": {
                     "type": "integer",
-                    "description": "Quantity in units (a multiple of lot size for derivatives).",
+                    "description": "Quantity in units (a multiple of lot size for derivatives, MCX included). A quantity that is not a whole number of lots is rejected with QUANTITY_NOT_IN_LOTS on MCX.",
                     "example": 10
                   },
                   "disclosedQuantity": {
                     "type": "integer",
-                    "description": "Disclosed quantity (REGULAR DAY orders only).",
+                    "description": "Disclosed quantity in units (REGULAR DAY orders only).",
                     "example": 0
                   },
                   "price": {
@@ -2029,6 +1973,8 @@
                     "ledgerBalance": 150000,
                     "todaysBalance": 155000.5,
                     "marginUtilized": 30000,
+                    "normalMarginUtilised": 30000,
+                    "mtfMarginUtilised": 0,
                     "marginAgainstAssets": 50000,
                     "todaysPayIn": 10000,
                     "todaysPayout": 5000,
@@ -2704,7 +2650,7 @@
                   },
                   "quantity": {
                     "type": "integer",
-                    "description": "Quantity to square off.",
+                    "description": "Quantity to square off, in units (MCX included).",
                     "example": 50
                   },
                   "flavor": {
@@ -3696,8 +3642,10 @@
                       "BSE",
                       "NSEFO",
                       "BSEFO",
+                      "NSECDS",
                       "NSECDSFO",
                       "BSECDSFO",
+                      "MCX",
                       "MCXFO"
                     ],
                     "example": "NSE"
@@ -3890,8 +3838,10 @@
                       "BSE",
                       "NSEFO",
                       "BSEFO",
+                      "NSECDS",
                       "NSECDSFO",
                       "BSECDSFO",
+                      "MCX",
                       "MCXFO"
                     ],
                     "example": "NSE"
@@ -4069,6 +4019,18 @@
                     "type": "number",
                     "description": "Strikes to return on each side of the at-the-money strike, so up to 2 × strikeCount + 1 rows (fewer near the edges of the chain). A positive number; leave it out for the full chain.",
                     "example": 1
+                  },
+                  "includeGreeks": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Add implied volatility and Greeks per leg, plus `summary` and `pricing`."
+                  },
+                  "rate": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 0.25,
+                    "description": "Risk-free rate as a fraction (0.065 = 6.5%). Used only with includeGreeks. Defaults to 0.065.",
+                    "example": 0.065
                   }
                 }
               }
@@ -4248,6 +4210,218 @@
         }
       }
     },
+    "/scrips/technicals": {
+      "post": {
+        "operationId": "technicals",
+        "tags": [
+          "scrips"
+        ],
+        "summary": "Technical indicators",
+        "description": "Indicator values for up to 5 NSE/BSE equity or index instruments at one timeframe, computed from closed candles only.",
+        "x-plan": "data",
+        "x-status": "live",
+        "x-rate-limit": {
+          "short": {
+            "limit": 20,
+            "per": "minute"
+          },
+          "long": {
+            "limit": 1200,
+            "per": "hour"
+          }
+        },
+        "x-static-ip": false,
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "scrips",
+                  "timeframe",
+                  "indicators"
+                ],
+                "properties": {
+                  "scrips": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 5,
+                    "description": "Each item names one instrument by tradingSymbol, or by exchangeSegment + scripCode.",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "tradingSymbol": {
+                          "type": "string",
+                          "description": "Trading symbol from the instrument list. Required unless exchangeSegment + scripCode are sent.",
+                          "example": "RELIANCE-EQ"
+                        },
+                        "exchangeSegment": {
+                          "type": "string",
+                          "enum": [
+                            "NSE",
+                            "BSE"
+                          ],
+                          "description": "Exchange segment. Required when tradingSymbol is not sent."
+                        },
+                        "scripCode": {
+                          "type": "string",
+                          "description": "Broker scrip code (token). Required when tradingSymbol is not sent.",
+                          "example": "2885"
+                        }
+                      }
+                    },
+                    "example": [
+                      {
+                        "tradingSymbol": "RELIANCE-EQ"
+                      },
+                      {
+                        "tradingSymbol": "NOPE-EQ"
+                      }
+                    ]
+                  },
+                  "timeframe": {
+                    "type": "string",
+                    "enum": [
+                      "1",
+                      "5",
+                      "15",
+                      "D"
+                    ],
+                    "description": "Candle size: 1, 5 or 15 minutes, or D for daily.",
+                    "example": "D"
+                  },
+                  "indicators": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 30,
+                    "description": "Indicators to compute; only these are returned.",
+                    "items": {
+                      "type": "string",
+                      "enum": [
+                        "SMA_5",
+                        "EMA_5",
+                        "SMA_10",
+                        "EMA_10",
+                        "SMA_20",
+                        "EMA_20",
+                        "SMA_50",
+                        "EMA_50",
+                        "SMA_100",
+                        "EMA_100",
+                        "SMA_200",
+                        "EMA_200",
+                        "RSI_14",
+                        "MACD_HIST",
+                        "MACD",
+                        "STOCH",
+                        "STOCHRSI_14",
+                        "ATR_14",
+                        "ADX_14",
+                        "DMI_14",
+                        "UO",
+                        "ROC",
+                        "WILLR",
+                        "PIVOT_CLASSIC",
+                        "PIVOT_FIBONACCI",
+                        "PIVOT_CAMARILLA"
+                      ]
+                    },
+                    "example": [
+                      "SMA_20",
+                      "RSI_14",
+                      "MACD",
+                      "PIVOT_CLASSIC"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "example": {
+                  "requestId": "a1b2c3",
+                  "data": {
+                    "timeframe": "D",
+                    "results": [
+                      {
+                        "tradingSymbol": "RELIANCE-EQ",
+                        "exchange": "NSE",
+                        "segment": "ES",
+                        "asOf": 1790274600,
+                        "candles": 150,
+                        "close": 1412.3,
+                        "data": {
+                          "SMA_20": 1398.45,
+                          "RSI_14": 58.2143,
+                          "MACD": {
+                            "macd": 6.4125,
+                            "signal": 4.9875,
+                            "hist": 1.425
+                          },
+                          "PIVOT_CLASSIC": {
+                            "pivot": 1409.4333,
+                            "r1": 1420.8667,
+                            "r2": 1429.4333,
+                            "r3": 1440.8667,
+                            "s1": 1400.8667,
+                            "s2": 1389.4333,
+                            "s3": 1380.8667
+                          }
+                        }
+                      },
+                      {
+                        "tradingSymbol": "NOPE-EQ",
+                        "error": {
+                          "code": "SCRIP_NOT_FOUND",
+                          "message": "No stock found for NOPE-EQ."
+                        }
+                      }
+                    ]
+                  }
+                },
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "requestId",
+                    "data"
+                  ],
+                  "properties": {
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/Technicals"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/instruments": {
       "get": {
         "operationId": "instruments",
@@ -4399,6 +4573,10 @@
             "type": "string",
             "description": "Machine-readable error code. The catalogue in x-error-codes is the documented set; the gateway may emit others, so SDKs generate constants from it rather than a closed enum.",
             "x-error-codes": [
+              "BRACKET_LEG_NOT_FOUND",
+              "DATA_PLAN_REQUIRED",
+              "FNO_LOCKED",
+              "INSTRUMENTS_UNAVAILABLE",
               "INVALID_API_KEY",
               "INVALID_CONSENT",
               "INVALID_DATE",
@@ -4414,6 +4592,10 @@
               "OWNER_MISMATCH",
               "POSITION_CONVERT_FAILED",
               "POSITION_NOT_EXITABLE",
+              "POSITION_NOT_FOUND",
+              "POSITION_RISK_ORDER_AMBIGUOUS",
+              "POSITION_RISK_ORDER_FAILED",
+              "POSITION_RISK_ORDER_UNSUPPORTED",
               "POSITION_SQUARE_OFF_FAILED",
               "QUANTITY_NOT_IN_LOTS",
               "REDIRECT_URL_NOT_CONFIGURED",
@@ -4426,6 +4608,7 @@
               "STATIC_IP_MISSING",
               "TOTP_NOT_ENABLED",
               "UNHANDLED_ERROR",
+              "USER_NOT_FOUND",
               "VALIDATION_ERROR",
               "WRONG_TOKEN_AUDIENCE"
             ]
@@ -4442,6 +4625,17 @@
                 }
               }
             ]
+          },
+          "data": {
+            "type": "object",
+            "description": "Present only on ORDER_REJECTED when the broker registered the order before rejecting it.",
+            "properties": {
+              "orderId": {
+                "type": "string",
+                "description": "Order number of the rejected order.",
+                "example": "2609250000123456"
+              }
+            }
           }
         }
       },
@@ -4553,6 +4747,11 @@
             "type": "number",
             "description": "Derivatives only.",
             "example": 1.72
+          },
+          "volume": {
+            "type": "integer",
+            "description": "Traded volume. Derivatives only, and currently usually absent.",
+            "example": 875350
           },
           "ohlcv": {
             "$ref": "#/components/schemas/Ohlcv"
@@ -4676,6 +4875,9 @@
             "type": "string",
             "format": "date-time",
             "example": "2026-09-28T06:30:56.123Z"
+          },
+          "dataPlan": {
+            "$ref": "#/components/schemas/DataPlan"
           }
         }
       },
@@ -4794,15 +4996,18 @@
           },
           "quantity": {
             "type": "integer",
-            "example": 10
+            "example": 10,
+            "description": "In units (lots × lot size for derivatives, MCX included)."
           },
           "tradedQty": {
             "type": "integer",
-            "example": 10
+            "example": 10,
+            "description": "In units (lots × lot size for derivatives, MCX included)."
           },
           "disclosedQuantity": {
             "type": "integer",
-            "example": 0
+            "example": 0,
+            "description": "In units (lots × lot size for derivatives, MCX included)."
           },
           "price": {
             "type": "number",
@@ -4902,7 +5107,8 @@
           },
           "exchangeSegment": {
             "type": "string",
-            "example": "NSE"
+            "example": "NSE",
+            "description": "Exchange segment of the trade. MCX derivatives are MCXFO."
           },
           "scripCode": {
             "type": "string",
@@ -4915,7 +5121,8 @@
           },
           "quantity": {
             "type": "integer",
-            "example": 6
+            "example": 6,
+            "description": "In units (lots × lot size for derivatives, MCX included)."
           },
           "avgTradedPrice": {
             "type": "number",
@@ -5020,7 +5227,7 @@
       },
       "OrderCharges": {
         "type": "object",
-        "description": "Estimated statutory and broker charges for one order.",
+        "description": "Estimated statutory and broker charges for one order. `funding` is present only for MTF on an MTF-eligible equity.",
         "required": [
           "quantity",
           "price",
@@ -5032,7 +5239,8 @@
         "properties": {
           "quantity": {
             "type": "integer",
-            "example": 10
+            "example": 10,
+            "description": "In lots for instruments with a lot size above 1, otherwise in units."
           },
           "price": {
             "type": "number",
@@ -5083,7 +5291,8 @@
               },
               "dpCharges": {
                 "type": "number",
-                "example": 0
+                "example": 0,
+                "description": "Depository charges in ₹. Currently always 0 in this estimate."
               },
               "stampDuty": {
                 "type": "number",
@@ -5114,6 +5323,9 @@
                 "example": 1415.823
               }
             }
+          },
+          "funding": {
+            "$ref": "#/components/schemas/FundingEstimate"
           }
         }
       },
@@ -5302,15 +5514,18 @@
         "properties": {
           "netQty": {
             "type": "integer",
-            "example": 10
+            "example": 10,
+            "description": "Bought minus sold: positive is long, negative is short, 0 is closed. In units (lots × lot size for derivatives, MCX included)."
           },
           "buyQty": {
             "type": "integer",
-            "example": 20
+            "example": 20,
+            "description": "In units (lots × lot size for derivatives, MCX included)."
           },
           "sellQty": {
             "type": "integer",
-            "example": 10
+            "example": 10,
+            "description": "In units (lots × lot size for derivatives, MCX included)."
           },
           "isMTF": {
             "type": "boolean",
@@ -5326,7 +5541,8 @@
           },
           "exchangeSegment": {
             "type": "string",
-            "example": "NSE"
+            "example": "NSE",
+            "description": "Exchange segment of the position. MCX derivatives are MCXFO."
           },
           "scripCode": {
             "type": "string",
@@ -5481,7 +5697,9 @@
           "todaysPayout",
           "mtfFunds",
           "charges",
-          "unsettledFutureAmount"
+          "unsettledFutureAmount",
+          "normalMarginUtilised",
+          "mtfMarginUtilised"
         ],
         "properties": {
           "availableBalance": {
@@ -5498,7 +5716,18 @@
           },
           "marginUtilized": {
             "type": "number",
+            "example": 30000,
+            "description": "The broker's margin-utilised figure, with its sign."
+          },
+          "normalMarginUtilised": {
+            "type": "number",
+            "description": "Margin utilised on normal (non-MTF) positions, as a positive amount.",
             "example": 30000
+          },
+          "mtfMarginUtilised": {
+            "type": "number",
+            "description": "Margin utilised on MTF positions, as a positive amount.",
+            "example": 0
           },
           "marginAgainstAssets": {
             "type": "number",
@@ -5772,7 +6001,8 @@
           },
           "quantity": {
             "type": "integer",
-            "example": 50
+            "example": 50,
+            "description": "In units (lots × lot size for derivatives, MCX included)."
           },
           "flavor": {
             "type": "string",
@@ -5840,6 +6070,11 @@
             "type": "string",
             "format": "date",
             "example": "2026-09-25"
+          },
+          "ocassion": {
+            "type": "string",
+            "description": "Name of the holiday, or Weekend. Spelt \"ocassion\" in the response. Absent on a trading day.",
+            "example": "Weekend"
           },
           "exchangeStatus": {
             "type": "object",
@@ -6046,7 +6281,7 @@
       },
       "OptionLeg": {
         "type": "object",
-        "description": "One side (call or put) of an option-chain row. A strike with no contract on this side is an empty object, and touchline is absent when the quote feed has no entry for the strike.",
+        "description": "One side (call or put) of an option-chain row. A strike with no contract on this side is an empty object, and touchline is absent when the quote feed has no entry for the strike. `analytics` is present only with includeGreeks, when the leg has a price and the underlying has a quote.",
         "required": [],
         "properties": {
           "tradingSymbol": {
@@ -6063,6 +6298,9 @@
           },
           "touchline": {
             "$ref": "#/components/schemas/Touchline"
+          },
+          "analytics": {
+            "$ref": "#/components/schemas/OptionLegAnalytics"
           }
         }
       },
@@ -6117,8 +6355,15 @@
             "type": "integer",
             "description": "Exchange freeze limit in lots.",
             "example": 36
+          },
+          "summary": {
+            "$ref": "#/components/schemas/OptionChainSummary"
+          },
+          "pricing": {
+            "$ref": "#/components/schemas/OptionChainPricing"
           }
-        }
+        },
+        "description": "`summary` and `pricing` are present only with includeGreeks, when the underlying has a quote."
       },
       "InstrumentFile": {
         "type": "object",
@@ -6283,7 +6528,8 @@
           },
           "quantity": {
             "type": "integer",
-            "example": 60
+            "example": 60,
+            "description": "In units (lots × lot size for derivatives, MCX included)."
           },
           "price": {
             "type": "number",
@@ -6298,6 +6544,359 @@
           "isSubmitted": {
             "type": "boolean",
             "example": true
+          }
+        }
+      },
+      "DataPlan": {
+        "type": "object",
+        "description": "The Data API subscription as it was when the token was issued. Informational only: every Data API call checks the subscription at that moment.",
+        "required": [
+          "active",
+          "cancelAtPeriodEnd"
+        ],
+        "properties": {
+          "active": {
+            "type": "boolean",
+            "description": "True when there was an active Data API subscription.",
+            "example": true
+          },
+          "planCode": {
+            "type": "string",
+            "enum": [
+              "DATA_MONTHLY",
+              "DATA_ANNUAL"
+            ],
+            "description": "Absent when active is false.",
+            "example": "DATA_MONTHLY"
+          },
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "End of the current subscription period. Absent when active is false.",
+            "example": "2026-10-15T18:29:59.999Z"
+          },
+          "cancelAtPeriodEnd": {
+            "type": "boolean",
+            "description": "True when the subscription will not renew. False when there is none.",
+            "example": false
+          }
+        }
+      },
+      "FundingEstimate": {
+        "type": "object",
+        "description": "How an MTF order is split between your margin and broker funding.",
+        "required": [
+          "quantity",
+          "clientFundedAmount",
+          "brokerFundedAmount",
+          "clientFundedPercentage",
+          "brokerFundedPercentage",
+          "interestRate",
+          "pledgeCharges",
+          "unpledgeCharges",
+          "holdingDuration"
+        ],
+        "properties": {
+          "quantity": {
+            "type": "integer",
+            "description": "Same unit as OrderCharges.quantity.",
+            "example": 10
+          },
+          "clientFundedAmount": {
+            "type": "number",
+            "description": "Amount in ₹ you fund. 0 for a sell.",
+            "example": 3525
+          },
+          "brokerFundedAmount": {
+            "type": "number",
+            "description": "Amount in ₹ the broker funds. 0 for a sell.",
+            "example": 10575
+          },
+          "clientFundedPercentage": {
+            "type": "number",
+            "description": "Your share of tradedValue, in percent. 0 for a sell.",
+            "example": 25
+          },
+          "brokerFundedPercentage": {
+            "type": "number",
+            "description": "The broker's share of tradedValue, in percent. 0 for a sell.",
+            "example": 75
+          },
+          "interestRate": {
+            "type": "number",
+            "description": "Interest rate on the broker-funded amount, a fixed 0.0049 per day.",
+            "example": 0.0049
+          },
+          "pledgeCharges": {
+            "type": "number",
+            "description": "Flat pledge charge in ₹.",
+            "example": 10
+          },
+          "unpledgeCharges": {
+            "type": "number",
+            "description": "Flat unpledge charge in ₹.",
+            "example": 10
+          },
+          "holdingDuration": {
+            "type": "integer",
+            "description": "Longest MTF holding period, in days.",
+            "example": 90
+          }
+        }
+      },
+      "OptionLegAnalytics": {
+        "type": "object",
+        "description": "Black-Scholes IV and Greeks for one option leg. A value that cannot be computed is absent.",
+        "properties": {
+          "iv": {
+            "type": "number",
+            "description": "Implied volatility in percent. Absent when the price admits none.",
+            "example": 13.82
+          },
+          "delta": {
+            "type": "number",
+            "description": "Price change per ₹1 move in the underlying.",
+            "example": 0.5122
+          },
+          "gamma": {
+            "type": "number",
+            "description": "Change in delta per ₹1 move in the underlying.",
+            "example": 0.000561
+          },
+          "theta": {
+            "type": "number",
+            "description": "Price decay per calendar day in ₹, negative for long options.",
+            "example": -9.4417
+          },
+          "vega": {
+            "type": "number",
+            "description": "Price change in ₹ per 1 volatility point.",
+            "example": 14.3321
+          },
+          "rho": {
+            "type": "number",
+            "description": "Price change in ₹ per 1% move in the interest rate.",
+            "example": 3.6102
+          },
+          "intrinsic": {
+            "type": "number",
+            "description": "Value in ₹ if exercised now.",
+            "example": 12.3
+          },
+          "timeValue": {
+            "type": "number",
+            "description": "LTP minus intrinsic value, in ₹.",
+            "example": 6.15
+          }
+        }
+      },
+      "OptionChainSummary": {
+        "type": "object",
+        "description": "Chain-level figures over the strikes returned. A value that cannot be computed is absent.",
+        "required": [
+          "totalCallOi",
+          "totalPutOi"
+        ],
+        "properties": {
+          "atmStrike": {
+            "type": "number",
+            "description": "Strike nearest to spot.",
+            "example": 1410
+          },
+          "atmIv": {
+            "type": "number",
+            "description": "Mean of the ATM call and put IV, in percent.",
+            "example": 13.9
+          },
+          "straddlePrice": {
+            "type": "number",
+            "description": "ATM call LTP plus ATM put LTP.",
+            "example": 19.85
+          },
+          "expectedMovePct": {
+            "type": "number",
+            "description": "Straddle as a percentage of spot.",
+            "example": 1.41
+          },
+          "totalCallOi": {
+            "type": "integer",
+            "description": "Call open interest summed over the strikes returned.",
+            "example": 15392500
+          },
+          "totalPutOi": {
+            "type": "integer",
+            "description": "Put open interest summed over the strikes returned.",
+            "example": 8237500
+          },
+          "pcrOi": {
+            "type": "number",
+            "description": "Put-call ratio on open interest, over the strikes returned.",
+            "example": 0.54
+          },
+          "maxPain": {
+            "type": "number",
+            "description": "Strike where option writers' aggregate payout is smallest.",
+            "example": 1410
+          }
+        }
+      },
+      "OptionChainPricing": {
+        "type": "object",
+        "description": "The inputs the analytics were computed from.",
+        "required": [
+          "model",
+          "priceBasis",
+          "spot",
+          "expiry",
+          "timeToExpiryYears",
+          "rate",
+          "dividendYield"
+        ],
+        "properties": {
+          "model": {
+            "type": "string",
+            "example": "black-scholes"
+          },
+          "priceBasis": {
+            "type": "string",
+            "description": "Option price the IV is solved from.",
+            "example": "ltp"
+          },
+          "spot": {
+            "type": "number",
+            "description": "Underlying price used: the base instrument's LTP.",
+            "example": 1412.3
+          },
+          "expiry": {
+            "type": "string",
+            "format": "date",
+            "example": "2026-09-29"
+          },
+          "timeToExpiryYears": {
+            "type": "number",
+            "description": "Years to the 15:30 IST close on expiry, ACT/365.",
+            "example": 0.012
+          },
+          "rate": {
+            "type": "number",
+            "description": "Risk-free rate as a fraction.",
+            "example": 0.065
+          },
+          "dividendYield": {
+            "type": "number",
+            "example": 0
+          }
+        }
+      },
+      "IndicatorValue": {
+        "description": "A number for most indicators. A named set of numbers for STOCH (k, d), MACD (macd, signal, hist), DMI_14 (adx, plusDi, minusDi) and the pivots (pivot, r1 to r3, s1 to s3; PIVOT_CAMARILLA also r4 and s4).",
+        "oneOf": [
+          {
+            "type": "number"
+          },
+          {
+            "type": "object",
+            "additionalProperties": {
+              "type": "number"
+            }
+          }
+        ]
+      },
+      "TechnicalsResult": {
+        "type": "object",
+        "description": "One requested scrip. A scrip that could not be processed carries only tradingSymbol and `error`.",
+        "required": [
+          "tradingSymbol"
+        ],
+        "properties": {
+          "tradingSymbol": {
+            "type": "string",
+            "description": "Trading symbol. For a scrip that failed, the identifier as sent (symbol or `segment@code`).",
+            "example": "RELIANCE-EQ"
+          },
+          "exchange": {
+            "type": "string",
+            "enum": [
+              "NSE",
+              "BSE"
+            ],
+            "example": "NSE"
+          },
+          "segment": {
+            "type": "string",
+            "enum": [
+              "ES",
+              "I"
+            ],
+            "description": "ES = equity, I = index.",
+            "example": "ES"
+          },
+          "asOf": {
+            "type": "integer",
+            "description": "Opening time of the latest closed candle, Unix epoch seconds. Absent when there is none.",
+            "example": 1790274600
+          },
+          "candles": {
+            "type": "integer",
+            "description": "Closed candles the values were computed from.",
+            "example": 617
+          },
+          "close": {
+            "type": "number",
+            "description": "Close of the latest closed candle. Absent when there is none.",
+            "example": 1412.3
+          },
+          "data": {
+            "type": "object",
+            "description": "Keyed by indicator id. An indicator without enough history is absent.",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/IndicatorValue"
+            }
+          },
+          "error": {
+            "type": "object",
+            "description": "Why this scrip failed. The request itself still succeeds.",
+            "required": [
+              "code",
+              "message"
+            ],
+            "properties": {
+              "code": {
+                "type": "string",
+                "description": "SCRIP_NOT_FOUND, INVALID_SCRIP, DATA_UNAVAILABLE or UNHANDLED_ERROR.",
+                "example": "SCRIP_NOT_FOUND"
+              },
+              "message": {
+                "type": "string",
+                "example": "No stock found for NOPE-EQ."
+              }
+            }
+          }
+        }
+      },
+      "Technicals": {
+        "type": "object",
+        "required": [
+          "timeframe",
+          "results"
+        ],
+        "properties": {
+          "timeframe": {
+            "type": "string",
+            "enum": [
+              "1",
+              "5",
+              "15",
+              "D"
+            ],
+            "example": "D"
+          },
+          "results": {
+            "type": "array",
+            "description": "In request order, with repeated scrips collapsed.",
+            "items": {
+              "$ref": "#/components/schemas/TechnicalsResult"
+            }
           }
         }
       }

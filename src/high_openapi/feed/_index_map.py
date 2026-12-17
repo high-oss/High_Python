@@ -3,7 +3,7 @@
 
 # GENERATED FILE — do not edit by hand.
 #
-# Rendered from High/sdk/index-feed-map.json by
+# Rendered from High/sdk/index-feed-map.json, with the HIGH app's overrides, by
 # scripts/regenerate_index_map.py. That file is the canonical, hand-joined
 # table of every HIGH index scrip key the feed carries — see the datafeed
 # plan, Phase 1. Regenerate and commit both together (and the refreshed
@@ -11,12 +11,9 @@
 # tests/test_feed_index_map.py rebuilds this table from that fixture and
 # asserts this module still matches it.
 #
-# 81 unambiguous entries (INDEX_FEED_MAP).
-# 6 scripKeys the scrip master shares between two different
-# indices — a confirmed data defect, not a rendering artefact. Deliberately
-# excluded from INDEX_FEED_MAP and listed in AMBIGUOUS_INDEX_KEYS instead, so
-# subscribing to one raises naming both candidates rather than silently
-# resolving to whichever one happened to win a tie-break.
+# 88 unambiguous entries (INDEX_FEED_MAP).
+# 0 scripKeys left ambiguous (AMBIGUOUS_INDEX_KEYS): shared by two
+# indices with nothing to choose between them, so subscribing to one raises.
 
 from __future__ import annotations
 
@@ -105,14 +102,15 @@ INDEX_FEED_MAP: Dict[str, Tuple[str, str]] = {
     'NSE@26092': ('nse_cm', 'NIFTY SMLCAP 250'),
     'NSE@26093': ('nse_cm', 'NIFTY MIDSML 400'),
     'NSE@26094': ('nse_cm', 'NIFTY200 QUALTY30'),
+    'NSE@26002': ('nse_cm', 'Nifty FMCG'),
+    'NSE@26020': ('nse_cm', 'Nifty PSU Bank'),
+    'NSE@26034': ('nse_cm', 'Nifty Metal'),
+    'NSE@26040': ('nse_cm', 'Nifty Commodities'),
+    'NSE@26044': ('nse_cm', 'NIFTY MIDCAP 100'),
+    'NSE@26046': ('nse_cm', 'NIFTY SMLCAP 100'),
+    'NSE@26144': ('nse_cm', 'Nifty Housing'),
 }
 
 # scripKey -> the two (or more) index names the scrip master maps it to.
 AMBIGUOUS_INDEX_KEYS: Dict[str, Tuple[str, ...]] = {
-    'NSE@26002': ('Nifty FMCG', 'Nifty50 PR 2x Lev'),
-    'NSE@26020': ('Nifty Energy', 'Nifty PSU Bank'),
-    'NSE@26034': ('Nifty Div Opps 50', 'Nifty Metal'),
-    'NSE@26040': ('Nifty Commodities', 'Nifty100 Liq 15'),
-    'NSE@26044': ('NIFTY MIDCAP 100', 'Nifty50 TR 1x Inv'),
-    'NSE@26046': ('NIFTY SMLCAP 100', 'Nifty Mid Liq 15'),
 }

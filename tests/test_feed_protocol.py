@@ -1,122 +1,73 @@
 # Copyright (c) 2026 Truestock
 # SPDX-License-Identifier: MIT
 
-"""Frame builders and message classification — pure, no socket involved."""
+"""Decoding and argument models — pure, no socket involved."""
 
-from high_openapi.feed._protocol import (
-    auth_ack_error,
-    auth_frame,
-    chunk,
-    classify_message,
-    snapshot_frame,
-    subscribe_frame,
-    unsubscribe_frame,
-)
-from high_openapi.feed.errors import HighFeedInvalidTokenError, HighFeedNoDataPlanError
+from datetime import datetime
+from decimal import Decimal
+
+import pytest
+
+from high_openapi.feed import FeedChannel, FeedExchange, FeedRequest, ScripKey
+from high_openapi.feed._protocol import build_depth, build_index, build_quote, chunk, ist_datetime, merge
+from high_openapi.feed.errors import HighFeedKeyError
 
 
-class TestFrameBuilders:
-    def test_auth_frame_carries_no_mode(self):
-        frame = auth_frame("secret-token")
-        assert frame == {"type": "cn", "sessionid": "secret-token"}
-        assert "mode" not in frame
+class TestScripKey:
+    @pytest.mark.parametrize("exchange", [e.value for e in FeedExchange])
+    def test_parses_and_formats(self, exchange):
+        key = ScripKey.parse(f"{exchange}@2885")
+        assert (key.exchange, key.token, str(key)) == (FeedExchange(exchange), "2885", f"{exchange}@2885")
+        assert ScripKey(exchange, "2885") == key
 
-    def test_subscribe_frame_joins_scrips_with_ampersand(self):
-        frame = subscribe_frame("quote", ["nse_cm|11536", "nse_cm|22", "bse_cm|532540"], 1)
-        assert frame == {"type": "mws", "scrips": "nse_cm|11536&nse_cm|22&bse_cm|532540", "channelnum": 1}
+    @pytest.mark.parametrize(
+        "bad", ["", "NSE", "NSE@", "@1", "NSE@1@2", "nse@1", "MCX@1", "nse_cm|2885", "NSE@ 1", "NSE@ABC", "1@2885", None]
+    )
+    def test_rejects_anything_else(self, bad):
+        with pytest.raises(HighFeedKeyError):
+            ScripKey.parse(bad)
 
-    def test_depth_and_index_use_their_own_prefixes(self):
-        assert subscribe_frame("depth", ["nse_cm|22"], 2)["type"] == "dps"
-        assert subscribe_frame("index", ["nse_cm|Nifty 50"], 3)["type"] == "ifs"
-
-    def test_unsubscribe_and_snapshot_suffixes(self):
-        assert unsubscribe_frame("quote", ["nse_cm|22"], 1)["type"] == "mwu"
-        assert unsubscribe_frame("depth", ["nse_cm|22"], 1)["type"] == "dpu"
-        assert unsubscribe_frame("index", ["nse_cm|Nifty 50"], 1)["type"] == "ifu"
-        assert snapshot_frame("quote", ["nse_cm|22"], 1)["type"] == "mwsp"
-
-
-class TestChunk:
-    def test_splits_into_groups_of_at_most_size(self):
-        groups = list(chunk(["a", "b", "c", "d", "e"], 2))
-        assert groups == [["a", "b"], ["c", "d"], ["e"]]
-
-    def test_exact_multiple(self):
-        assert list(chunk(["a", "b", "c", "d"], 2)) == [["a", "b"], ["c", "d"]]
-
-    def test_size_larger_than_input_yields_one_group(self):
-        assert list(chunk(["a"], 10)) == [["a"]]
-
-    def test_empty_input_yields_nothing(self):
-        assert list(chunk([], 5)) == []
+    def test_a_request_takes_scrip_keys_only(self):
+        assert FeedRequest([ScripKey.parse("NSE@1")]).mode is None
+        with pytest.raises(TypeError):
+            FeedRequest(["NSE@1"])
 
 
-class TestClassifyMessage:
-    def test_auth_ack_ok(self):
-        raw = {
-            "stat": "Ok", "type": "cn", "msg": "successful", "stCode": 200,
-            "maxScripPerConn": 500, "maxScripPerReq": 200, "sType": "v2.0",
-        }
-        classified = classify_message(raw)
-        assert classified["kind"] == "auth_ack"
-        assert classified["ok"] is True
-        assert classified["max_scrip_per_conn"] == 500
-        assert classified["max_scrip_per_req"] == 200
-        assert auth_ack_error(classified) is None
-
-    def test_auth_ack_not_ok(self):
-        raw = {"stat": "NotOk", "type": "cn", "msg": "failed", "stCode": 11001}
-        classified = classify_message(raw)
-        assert classified["kind"] == "auth_ack"
-        assert classified["ok"] is False
-        error = auth_ack_error(classified)
-        assert error is not None
-        assert error.st_code == 11001
-
-    def test_sub_ack(self):
-        raw = [{"stat": "Ok", "type": "sub", "msg": "successful", "stCode": 200}]
-        classified = classify_message(raw)
-        assert classified["kind"] == "sub_ack"
-        assert classified["items"] == raw
-
-    def test_unsub_ack(self):
-        raw = [{"stat": "Ok", "type": "unsub", "msg": "successful", "stCode": 200}]
-        assert classify_message(raw)["kind"] == "sub_ack"
-
-    def test_tick_array_is_not_mistaken_for_an_ack(self):
-        raw = [{"t": "sf", "e": "nse_cm", "tk": "2885", "ltp": "100.50"}]
-        classified = classify_message(raw)
-        assert classified["kind"] == "ticks"
-        assert classified["items"] == raw
-
-    def test_unrecognised_shape_is_unknown_not_a_crash(self):
-        assert classify_message("just a string")["kind"] == "unknown"
-        assert classify_message(42)["kind"] == "unknown"
-        assert classify_message(None)["kind"] == "unknown"
+class TestChannels:
+    def test_the_numbers_match_the_high_app(self):
+        assert [(c.name, c.value) for c in FeedChannel] == [
+            ("LITE", 1), ("FULL", 2), ("DEPTH", 3), ("INDEX", 4), ("INDEX_FULL", 5)
+        ]
 
 
-class TestAuthAckErrorClassification:
-    """See feed/errors.py's module docstring: the exact stCode for a missing
-    data plan vs. an invalid token is not pinned by the plan, so this is a
-    best-effort match on the ack's own msg text."""
+class TestDecoding:
+    def test_chunk(self):
+        assert list(chunk([1, 2, 3], 2)) == [[1, 2], [3]]
+        assert list(chunk([], 2)) == []
 
-    def test_a_missing_data_plan_message_is_named(self):
-        error = auth_ack_error(classify_message({"stat": "NotOk", "type": "cn", "msg": "no data plan subscribed", "stCode": 11050}))
-        assert isinstance(error, HighFeedNoDataPlanError)
+    def test_epoch_seconds_become_ist_wall_clock(self):
+        assert ist_datetime(1_700_000_000) == datetime(2023, 11, 15, 3, 43, 20)
+        assert ist_datetime(0) is None
 
-    def test_an_invalid_token_message_is_named(self):
-        error = auth_ack_error(classify_message({"stat": "NotOk", "type": "cn", "msg": "invalid session token", "stCode": 11051}))
-        assert isinstance(error, HighFeedInvalidTokenError)
+    def test_previous_close_is_derived_from_change_when_not_sent(self):
+        state = {}
+        quote = build_quote("NSE@1", state, merge(state, [5, 25, 23, 24], [10100, 100, 1, 2]))
+        assert quote.previous_close == Decimal("100.00")
+        assert quote.change_percent == Decimal("1.00")
 
-    def test_the_documented_invalid_field_count_code_is_not_misclassified_as_a_bad_token(self):
-        error = auth_ack_error(classify_message({"stat": "NotOk", "type": "cn", "msg": "invalid field count", "stCode": 11002}))
-        assert not isinstance(error, HighFeedInvalidTokenError)
-        assert not isinstance(error, HighFeedNoDataPlanError)
-        assert error.st_code == 11002
+    def test_missing_fields_are_none_and_unknown_indices_are_kept(self):
+        state = {}
+        quote = build_quote("NSE@1", state, merge(state, [5, 39], [100, 7]))
+        assert quote.last_traded_price == Decimal("1.00")
+        assert (quote.previous_close, quote.change, quote.volume) == (None, None, None)
+        assert quote.extra == {"39": 7}
 
-    def test_an_unrecognised_message_keeps_its_code_and_text_intact(self):
-        error = auth_ack_error(classify_message({"stat": "NotOk", "type": "cn", "msg": "something else entirely", "stCode": 11099}))
-        assert not isinstance(error, HighFeedInvalidTokenError)
-        assert not isinstance(error, HighFeedNoDataPlanError)
-        assert error.st_code == 11099
-        assert error.msg == "something else entirely"
+    def test_depth_levels_not_sent_are_none(self):
+        state = {}
+        depth = build_depth("NSE@1", state, merge(state, [2], [100]))
+        assert len(depth.bids) == len(depth.asks) == 5
+        assert depth.bids[1].price is None and depth.changed_fields == {"bids"}
+
+    def test_no_change_no_event(self):
+        assert build_quote("NSE@1", {}, set()) is None
+        assert build_index("NSE@26000", "Nifty 50", {}, set()) is None

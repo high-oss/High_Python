@@ -61,12 +61,14 @@ class TestPortfolioResource:
             "marginUtilized": 30000, "marginAgainstAssets": 50000, "todaysPayIn": 10000, "todaysPayout": 5000,
             "mtfFunds": {"mtfCash": 0, "mtfFunded": 0, "totalMTFFunding": 0},
             "charges": {"delayedPaymentCharges": 0, "dpCharges": 0, "totalCharges": 0},
-            "unsettledFutureAmount": 0,
+            "unsettledFutureAmount": 0, "normalMarginUtilised": 30000, "mtfMarginUtilised": 1200,
         })))
         try:
             with sync_client(s) as high:
                 funds = high.portfolio.funds()
             assert funds.availableBalance == 125000.5
+            assert funds.normalMarginUtilised == 30000
+            assert funds.mtfMarginUtilised == 1200
         finally:
             s.close()
 

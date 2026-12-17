@@ -1,5 +1,5 @@
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [project]
@@ -8,13 +8,14 @@ version = "0.1.0"
 description = "Official Python SDK for the HIGH Open API."
 readme = "README.md"
 license = "MIT"
+license-files = ["LICENSE", "THIRD-PARTY-NOTICES.md"]
 requires-python = ">=3.9"
 authors = [{ name = "High-OSS", email = "care@high.live" }]
 keywords = ["high", "openapi", "trading", "broker", "sdk", "nse", "bse"]
 dependencies = [
     "httpx>=0.27,<1",
     "pydantic>=2,<3",
-    "websockets>=12,<15",
+    "websocket-client>=1.6,<2",
 ]
 
 [project.urls]
@@ -26,6 +27,8 @@ Issues = "https://github.com/high-live/high-sdk-python/issues"
 dev = [
     "pytest>=8,<9",
     "pytest-asyncio>=0.24,<1",
+    # The fake datafeed server in tests/.
+    "websockets>=12,<15",
     "datamodel-code-generator==0.26.3",
     "tomli>=2,<3; python_version < '3.11'",
 ]
